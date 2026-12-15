@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+description="Montaje del disco de datos ereader y estado volátil"
+
+depend() {
+  need localmount
+  after udev-trigger udev-settle
+  before reader
+}
+
+start() {
+  ebegin "Montando disco de datos ereader"
+  /usr/local/bin/ereader-data-mount start
+  eend $?
+}
+
+stop() {
+  ebegin "Guardando estado y desmontando /data"
+  /usr/local/bin/ereader-data-mount stop
+  eend $?
+}

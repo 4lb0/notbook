@@ -1,0 +1,8 @@
+# Artefactos de build (ISO, disco de datos, logs, capturas)
+out/
+
+# Temporales
+*.o
+*.tmp
+__pycache__/
+.DS_Store

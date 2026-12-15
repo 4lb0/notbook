@@ -1,0 +1,13 @@
+# /etc/inittab — ereader
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+# Lector en tty1 (KMSDRM, sin Xorg). Se relanza si sale.
+tty1::respawn:/usr/local/bin/ereader-start
+
+# Consola serie de diagnóstico (shell root sin login). Comentar para producción.
+ttyS0::respawn:/sbin/getty -n -l /bin/sh -L 115200 ttyS0 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown

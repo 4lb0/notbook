@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparar fuentes — ereader</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Bitter:ital,wght@0,400;0,700;1,400&family=EB+Garamond:ital,wght@0,400;0,700;1,400&family=Lexend:wght@400;700&family=Literata:ital,wght@0,400;0,700;1,400&family=Merriweather:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #EFE0C6; --fg: #3A2A1A; --muted: #6A543D;
+    --accent: #903F1A; --panel: #E5D2B2; --border: #CBB28B;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--panel); color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+    transition: background-color .2s, color .2s;
+  }
+  button { font: inherit; color: inherit; }
+
+  #game { display: flex; flex-direction: column; height: 100%; }
+  .top {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
+    flex: 0 0 auto; flex-wrap: wrap;
+  }
+  .top .lead { font-size: 13px; color: var(--muted); }
+  .top .lead strong { color: var(--fg); font-weight: 650; }
+  .progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+  .progress b { color: var(--accent); font-weight: 700; letter-spacing: .02em; text-transform: uppercase; font-size: 11px; }
+  .bar { width: 110px; height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .25s; }
+
+  .themes { display: flex; gap: 6px; }
+  .themes button {
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    padding: 5px 10px; border-radius: 99px; font-size: 12px; cursor: pointer;
+    transition: all .15s;
+  }
+  .themes button:hover { color: var(--fg); border-color: var(--accent); }
+  .themes button.active { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+
+  main {
+    flex: 1 1 auto; min-height: 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+    padding: 14px 16px;
+  }
+  .page {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    text-align: left; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 14px;
+    padding: 24px clamp(22px, 4vw, 44px);
+    cursor: pointer; overflow: hidden;
+    transition: border-color .15s, box-shadow .15s, transform .12s;
+    box-shadow: 0 1px 0 rgba(0,0,0,.04);
+  }
+  .page:hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .page:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .page:active { transform: scale(.995); }
+  .page .key {
+    position: absolute; top: 12px; left: 14px;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px;
+    font-family: system-ui, sans-serif; opacity: .75;
+  }
+  .page.chosen { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .page.dim { opacity: .35; }
+
+  .sample {
+    width: 100%; max-width: 430px; margin: 0 auto;
+    font-size: calc(17px * var(--font-scale, 1));
+    line-height: 1.55; letter-spacing: 0;
+    transition: opacity .15s;
+  }
+  .sample.swapping { opacity: 0; }
+  .sample .chapter {
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 8px;
+  }
+  .sample h2 {
+    margin: 0 0 .65em; font-size: 1.35em; font-weight: 700; line-height: 1.2;
+    letter-spacing: -.01em;
+  }
+  .sample p { margin: 0 0 .85em; }
+  .sample p:last-child { margin-bottom: 0; }
+  .sample em { font-style: italic; }
+  .sample strong { font-weight: 700; }
+
+  .hint {
+    flex: 0 0 auto; text-align: center; padding: 8px 12px 10px;
+    font-size: 12px; color: var(--muted); background: var(--panel);
+  }
+  .hint kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+    padding: 1px 5px; color: var(--fg);
+  }
+
+  #result {
+    display: none; height: 100%; flex-direction: column; align-items: center; justify-content: center;
+    padding: 28px; gap: 22px; text-align: center; background: var(--panel);
+  }
+  #result.visible { display: flex; }
+  #result .eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  #result h1 { margin: 0; font-size: clamp(22px, 3vw, 32px); font-weight: 650; letter-spacing: -.02em; }
+  .winners { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: min(860px, 100%); }
+  .winner-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+    padding: 20px 24px; text-align: left; min-height: 220px;
+    display: flex; flex-direction: column;
+  }
+  .winner-card.winner { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .winner-card .tag {
+    font-family: system-ui, sans-serif; font-size: 10px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: 4px;
+  }
+  .winner-card.winner .tag { color: var(--accent); }
+  .winner-card .fname { font-family: system-ui, sans-serif; font-size: 20px; font-weight: 700; margin-bottom: 14px; }
+  .winner-card .preview { font-size: 17px; line-height: 1.5; color: var(--fg); flex: 1; }
+  .winner-card .preview .small { font-size: .82em; color: var(--muted); margin-top: 10px; }
+  .restart {
+    border: 1px solid var(--border); background: transparent; color: var(--fg);
+    padding: 9px 18px; border-radius: 99px; cursor: pointer; font-size: 13px;
+  }
+  .restart:hover { border-color: var(--accent); color: var(--accent); }
+  .missing { font-size: 11px; color: var(--muted); opacity: .85; }
+
+  @media (max-width: 720px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    .top { padding: 8px 12px; }
+    .winners { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div id="game">
+  <header class="top">
+    <div class="lead"><strong>¿Cuál se lee mejor?</strong> &nbsp;Elegí el texto que prefieras · los nombres se revelan al final</div>
+    <div class="progress">
+      <b id="roundLabel">Cuartos de final</b>
+      <div class="bar"><i id="barFill"></i></div>
+      <span id="countLabel">1 / 7</span>
+    </div>
+    <div class="themes" id="themeButtons"></div>
+  </header>
+
+  <main>
+    <button class="page" id="pageA" type="button" aria-label="Texto 1">
+      <span class="key">1</span>
+      <div class="sample" id="sampleA"></div>
+    </button>
+    <button class="page" id="pageB" type="button" aria-label="Texto 2">
+      <span class="key">2</span>
+      <div class="sample" id="sampleB"></div>
+    </button>
+  </main>
+
+  <footer class="hint">
+    Clic en el texto que más te guste &nbsp;·&nbsp; <kbd>1</kbd> o <kbd>←</kbd> izquierda &nbsp;·&nbsp; <kbd>2</kbd> o <kbd>→</kbd> derecha
+    <span id="missingNote"></span>
+  </footer>
+</div>
+
+<section id="result" aria-live="polite">
+  <div>
+    <div class="eyebrow">Torneo terminado</div>
+    <h1>Las dos fuentes que elegiste</h1>
+  </div>
+  <div class="winners">
+    <div class="winner-card winner">
+      <div class="tag">Ganadora</div>
+      <div class="fname" id="winName"></div>
+      <div class="preview" id="winPreview"></div>
+    </div>
+    <div class="winner-card">
+      <div class="tag">Finalista</div>
+      <div class="fname" id="runName"></div>
+      <div class="preview" id="runPreview"></div>
+    </div>
+  </div>
+  <button class="restart" id="restartBtn" type="button">Volver a comparar</button>
+</section>
+
+<script>
+const THEMES = {
+  sepia: { name: 'Sepia',  bg: '#EFE0C6', fg: '#3A2A1A', muted: '#6A543D', accent: '#903F1A', panel: '#E5D2B2', border: '#CBB28B' },
+  claro: { name: 'Claro',  bg: '#FAFAF7', fg: '#1E1E1E', muted: '#5F5F5B', accent: '#2F5D8A', panel: '#EFEFEA', border: '#D8D8D1' },
+  noche: { name: 'Noche',  bg: '#1B1B1D', fg: '#D8D3C7', muted: '#A09A8D', accent: '#D9A441', panel: '#252528', border: '#3A3A3F' },
+  ambar: { name: 'Ámbar',  bg: '#2B1E10', fg: '#F2E3C6', muted: '#C4AA84', accent: '#F0B24A', panel: '#382815', border: '#513C22' }
+};
+
+const FONTS = [
+  { name: 'Merriweather',          family: '"Merriweather", Georgia, serif',                 scale: 0.97 },
+  { name: 'Literata',              family: '"Literata", Georgia, serif',                     scale: 1.0 },
+  { name: 'Bitter',                family: '"Bitter", Georgia, serif',                       scale: 0.98 },
+  { name: 'Georgia',               family: 'Georgia, "Times New Roman", serif',             scale: 1.0 },
+  { name: 'Palatino',              family: '"Palatino", "Palatino Linotype", "Book Antiqua", Georgia, serif', scale: 1.0 },
+  { name: 'Garamond (EB Garamond)', family: '"EB Garamond", Garamond, "Times New Roman", serif', scale: 1.14 },
+  { name: 'Atkinson Hyperlegible', family: '"Atkinson Hyperlegible", Arial, sans-serif',     scale: 1.0 },
+  { name: 'Lexend',                family: '"Lexend", Arial, sans-serif',                   scale: 0.98 }
+];
+
+const SAMPLE_HTML = `
+  <div class="chapter">Capítulo 4</div>
+  <h2>La lectura y el silencio</h2>
+  <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>
+  <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. <em>Excepteur sint occaecat cupidatat non proident</em>, sunt in culpa qui officia deserunt mollit anim id est laborum.</p>
+`;
+
+const pageA = document.getElementById('pageA');
+const pageB = document.getElementById('pageB');
+const sampleA = document.getElementById('sampleA');
+const sampleB = document.getElementById('sampleB');
+const roundLabel = document.getElementById('roundLabel');
+const countLabel = document.getElementById('countLabel');
+const barFill = document.getElementById('barFill');
+const gameEl = document.getElementById('game');
+const resultEl = document.getElementById('result');
+const missingNote = document.getElementById('missingNote');
+
+let currentRound = [], nextRound = [];
+let currentA = null, currentB = null, isFinal = false;
+let matchDone = 0, totalMatches = 0;
+let animating = false;
+
+function applyTheme(key) {
+  const t = THEMES[key];
+  const root = document.documentElement.style;
+  root.setProperty('--bg', t.bg);
+  root.setProperty('--fg', t.fg);
+  root.setProperty('--muted', t.muted);
+  root.setProperty('--accent', t.accent);
+  root.setProperty('--panel', t.panel);
+  root.setProperty('--border', t.border);
+  document.querySelectorAll('#themeButtons button').forEach(b => {
+    b.classList.toggle('active', b.dataset.theme === key);
+  });
+}
+
+function buildThemeButtons() {
+  const wrap = document.getElementById('themeButtons');
+  Object.entries(THEMES).forEach(([key, t]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = t.name;
+    b.dataset.theme = key;
+    b.addEventListener('click', () => applyTheme(key));
+    wrap.appendChild(b);
+  });
+  applyTheme('sepia');
+}
+
+function isFontAvailable(name) {
+  const test = 'mmmmmmmmmmlli1Ww';
+  const span = document.createElement('span');
+  span.style.cssText = 'position:absolute;left:-9999px;top:-9999px;visibility:hidden;font-size:72px;white-space:nowrap;';
+  span.textContent = test;
+  document.body.appendChild(span);
+  const bases = ['monospace', 'serif', 'sans-serif'];
+  let found = false;
+  for (const base of bases) {
+    span.style.fontFamily = base;
+    const w1 = span.offsetWidth;
+    span.style.fontFamily = `"${name}", ${base}`;
+    if (span.offsetWidth !== w1) { found = true; break; }
+  }
+  span.remove();
+  return found;
+}
+
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function roundFor(totalLeft) {
+  if (totalLeft === 2) return 'Final';
+  if (totalLeft <= 4) return 'Semifinal';
+  if (totalLeft <= 8) return 'Cuartos de final';
+  return 'Ronda 1';
+}
+
+function renderMatch() {
+  if (currentRound.length < 2) {
+    if (currentRound.length === 1) nextRound.push(currentRound.pop());
+    if (nextRound.length === 1) { showResults(nextRound[0], currentA); return; }
+    currentRound = nextRound;
+    nextRound = [];
+    if (currentRound.length > 1 && currentRound.length % 2 === 1) nextRound.push(currentRound.pop());
+  }
+  currentA = currentRound.shift();
+  currentB = currentRound.shift();
+  isFinal = (currentRound.length === 0 && nextRound.length === 0);
+
+  const totalLeft = currentRound.length + nextRound.length + 2;
+  roundLabel.textContent = roundFor(totalLeft);
+  countLabel.textContent = (matchDone + 1) + ' / ' + totalMatches;
+  barFill.style.width = (matchDone / totalMatches * 100) + '%';
+
+  pageA.classList.remove('chosen', 'dim');
+  pageB.classList.remove('chosen', 'dim');
+  sampleA.innerHTML = SAMPLE_HTML;
+  sampleB.innerHTML = SAMPLE_HTML;
+  sampleA.style.fontFamily = currentA.family;
+  sampleA.style.setProperty('--font-scale', currentA.scale);
+  sampleB.style.fontFamily = currentB.family;
+  sampleB.style.setProperty('--font-scale', currentB.scale);
+  [sampleA, sampleB].forEach(s => { s.classList.remove('swapping'); });
+}
+
+function choose(side) {
+  if (animating || !currentA || !currentB) return;
+  animating = true;
+  const winner = side === 'a' ? currentA : currentB;
+  const loser = side === 'a' ? currentB : currentA;
+  const chosenPage = side === 'a' ? pageA : pageB;
+  const otherPage = side === 'a' ? pageB : pageA;
+  chosenPage.classList.add('chosen');
+  otherPage.classList.add('dim');
+
+  setTimeout(() => {
+    matchDone++;
+    barFill.style.width = (matchDone / totalMatches * 100) + '%';
+    if (isFinal) {
+      animating = false;
+      showResults(winner, loser);
+      return;
+    }
+    nextRound.push(winner);
+    if (currentRound.length === 0) {
+      currentRound = nextRound;
+      nextRound = [];
+      if (currentRound.length > 1 && currentRound.length % 2 === 1) nextRound.push(currentRound.pop());
+    }
+    sampleA.classList.add('swapping');
+    sampleB.classList.add('swapping');
+    setTimeout(() => {
+      animating = false;
+      renderMatch();
+    }, 90);
+  }, 180);
+}
+
+function showResults(winner, loser) {
+  countLabel.textContent = totalMatches + ' / ' + totalMatches;
+  barFill.style.width = '100%';
+  gameEl.style.display = 'none';
+  resultEl.classList.add('visible');
+
+  document.getElementById('winName').textContent = winner.name;
+  document.getElementById('runName').textContent = loser.name;
+
+  const makePreview = (font) => {
+    const p = document.createElement('div');
+    p.style.fontFamily = font.family;
+    p.style.fontSize = (17 * (font.scale || 1)) + 'px';
+    const a = document.createElement('div');
+    a.textContent = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore.';
+    const b = document.createElement('div');
+    b.className = 'small';
+    b.style.fontFamily = 'system-ui, sans-serif';
+    b.style.fontSize = '11px';
+    b.textContent = 'Tamaño relativo de muestra';
+    p.appendChild(a); p.appendChild(b);
+    return p;
+  };
+  const wp = document.getElementById('winPreview');
+  const rp = document.getElementById('runPreview');
+  wp.innerHTML = ''; rp.innerHTML = '';
+  wp.appendChild(makePreview(winner));
+  rp.appendChild(makePreview(loser));
+}
+
+function startTournament() {
+  resultEl.classList.remove('visible');
+  gameEl.style.display = 'flex';
+  currentRound = shuffle(FONTS);
+  nextRound = [];
+  currentA = currentB = null;
+  isFinal = false;
+  matchDone = 0;
+  totalMatches = FONTS.length - 1;
+  animating = false;
+  if (currentRound.length > 1 && currentRound.length % 2 === 1) nextRound.push(currentRound.pop());
+  renderMatch();
+}
+
+function init() {
+  buildThemeButtons();
+  if (!isFontAvailable('Bookerly')) {
+    missingNote.textContent = ' · Bookerly no está instalada en esta Mac (no está en Google Fonts), queda fuera.';
+  } else {
+    FONTS.push({ name: 'Bookerly', family: '"Bookerly", Georgia, serif', scale: 1.0 });
+  }
+  pageA.addEventListener('click', () => choose('a'));
+  pageB.addEventListener('click', () => choose('b'));
+  document.getElementById('restartBtn').addEventListener('click', startTournament);
+  window.addEventListener('keydown', (e) => {
+    if (resultEl.classList.contains('visible')) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startTournament(); }
+      return;
+    }
+    if (e.key === '1' || e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); choose('a'); }
+    if (e.key === '2' || e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); choose('b'); }
+  });
+  startTournament();
+}
+
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => { /* las fuentes de Google ya están pedidas; se renderiza igual */ });
+}
+init();
+</script>
+</body>
+</html>

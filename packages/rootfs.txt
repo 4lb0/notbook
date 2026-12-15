@@ -1,0 +1,25 @@
+# Paquetes del sistema del lector (Alpine edge, x86). Sin Xorg, sin audio, sin dbus.
+alpine-base
+linux-lts
+mkinitfs
+openrc
+eudev
+eudev-libs
+udev-init-scripts
+kmod
+util-linux
+e2fsprogs
+rsync
+hdparm
+wpa_supplicant
+iw
+linux-firmware-brcm
+mupdf-libs
+sdl2
+sdl2_ttf
+libdrm
+mesa-gbm
+mesa-egl
+font-merriweather
+font-inter
+font-dejavu

@@ -1,0 +1,1609 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="Selector interactivo de tipografías de lectura y themes de color para la app ereader (1024 × 600).">
+<title>Tipografía y themes · Selector de diseño para ereader</title>
+<style>
+/* ------------------------------------------------------------------ */
+/* Fuentes locales (copiadas desde paquetes de Alpine edge)            */
+/* ------------------------------------------------------------------ */
+@font-face{font-family:"Inter";src:url("fonts/InterVariable.ttf") format("truetype");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Merriweather";src:url("fonts/Merriweather-Regular.otf") format("opentype");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Merriweather";src:url("fonts/Merriweather-Bold.otf") format("opentype");font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:"Merriweather";src:url("fonts/Merriweather-Italic.otf") format("opentype");font-weight:400;font-style:italic;font-display:swap}
+@font-face{font-family:"Merriweather";src:url("fonts/Merriweather-BoldItalic.otf") format("opentype");font-weight:700;font-style:italic;font-display:swap}
+@font-face{font-family:"Linux Libertine";src:url("fonts/LinLibertine_Rah.ttf") format("truetype");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Linux Libertine";src:url("fonts/LinLibertine_RBah.ttf") format("truetype");font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:"Linux Libertine";src:url("fonts/LinLibertine_RIah.ttf") format("truetype");font-weight:400;font-style:italic;font-display:swap}
+@font-face{font-family:"Linux Libertine";src:url("fonts/LinLibertine_RBIah.ttf") format("truetype");font-weight:700;font-style:italic;font-display:swap}
+@font-face{font-family:"Source Sans 3";src:url("fonts/SourceSans3-Regular.otf") format("opentype");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Source Sans 3";src:url("fonts/SourceSans3-Bold.otf") format("opentype");font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:"Source Sans 3";src:url("fonts/SourceSans3-It.otf") format("opentype");font-weight:400;font-style:italic;font-display:swap}
+@font-face{font-family:"Source Sans 3";src:url("fonts/SourceSans3-BoldIt.otf") format("opentype");font-weight:700;font-style:italic;font-display:swap}
+
+/* ------------------------------------------------------------------ */
+/* Shell                                                               */
+/* ------------------------------------------------------------------ */
+:root{
+  --shell-bg:#F1ECE3;
+  --shell-bg-2:#E9E2D6;
+  --surface:#FBF8F2;
+  --surface-2:#F4EFE6;
+  --ink:#1F1B16;
+  --ink-2:#554C41;
+  --ink-3:#6D6356;
+  --line:#DCD2C3;
+  --line-strong:#C6B9A6;
+  --brand:#8C3E1D;
+  --brand-ink:#FFF9F1;
+  --focus:#1B5A96;
+  --ok-ink:#285E3B;
+  --ok-bg:#E7F1E3;
+  --ok-line:#C7DCC1;
+  --mono:"SFMono-Regular", ui-monospace, "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --sans:"Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --shadow-card:0 1px 2px rgba(44,31,14,.05), 0 18px 40px -32px rgba(44,31,14,.35);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{
+  margin:0;
+  background:
+    radial-gradient(1100px 540px at 88% -6%, rgba(255,251,241,.95) 0%, rgba(255,251,241,0) 62%),
+    radial-gradient(900px 500px at -8% 18%, rgba(226,214,195,.55) 0%, rgba(226,214,195,0) 62%),
+    var(--shell-bg);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:16px;
+  line-height:1.5;
+  font-feature-settings:"cv11" 1, "ss01" 1;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+::selection{background:#E8D4B9;color:#1F1B16}
+h1,h2,h3,h4,p,dl,dd,figure,blockquote{margin:0}
+ul{margin:0;padding:0}
+button{font:inherit;color:inherit}
+a{color:inherit}
+svg{display:block}
+code{font-family:var(--mono)}
+.wrap{width:min(1360px, calc(100% - 64px));margin-inline:auto}
+.skip-link{
+  position:fixed;left:16px;top:12px;z-index:200;
+  transform:translateY(-200%);
+  background:var(--ink);color:#FFF9F0;text-decoration:none;
+  font-size:13px;font-weight:650;padding:10px 14px;border-radius:10px;
+  box-shadow:0 10px 30px rgba(0,0,0,.25);
+}
+.skip-link:focus{transform:none}
+:where(a,button):focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+
+/* Masthead ---------------------------------------------------------- */
+.masthead{border-bottom:1px solid rgba(198,185,166,.55)}
+.masthead-inner{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:70px}
+.brand{display:inline-flex;align-items:center;gap:11px;text-decoration:none;border-radius:8px}
+.brand-mark{
+  width:30px;height:30px;border-radius:9px;background:var(--ink);color:#F6F0E5;
+  display:grid;place-items:center;flex:none;
+}
+.brand-mark svg{width:18px;height:18px}
+.brand-word{font-size:19px;font-weight:750;letter-spacing:-.035em}
+.brand-sub{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);padding-left:12px;border-left:1px solid var(--line-strong)}
+.nav{display:flex;align-items:center;gap:4px}
+.nav a{
+  text-decoration:none;font-size:13.5px;font-weight:600;color:var(--ink-2);
+  padding:8px 11px;border-radius:9px;transition:background-color .18s ease, color .18s ease;
+}
+.nav a:hover{background:rgba(251,248,242,.8);color:var(--ink)}
+
+/* Hero -------------------------------------------------------------- */
+.hero{
+  display:grid;grid-template-columns:minmax(0,1.32fr) minmax(300px,.68fr);
+  gap:clamp(32px,5vw,84px);align-items:end;
+  padding-top:clamp(36px,3.8vw,54px);padding-bottom:8px;
+}
+.eyebrow{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  font-size:11.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2);
+  margin-bottom:18px;
+}
+.eyebrow::before{content:"";width:26px;height:2px;border-radius:2px;background:var(--brand);flex:none}
+.eyebrow .sep{width:3px;height:3px;border-radius:50%;background:var(--brand);opacity:.8}
+h1{
+  font-size:clamp(54px,6.4vw,90px);
+  line-height:.95;font-weight:760;letter-spacing:-.052em;color:var(--ink);
+  text-wrap:balance;
+}
+h1 .line{display:block}
+h1 em{
+  display:block;font-family:"Linux Libertine", Georgia, serif;font-style:italic;font-weight:400;
+  font-size:1.1em;line-height:.88;letter-spacing:-.025em;color:var(--brand);
+  margin-top:.02em;padding-right:.12em;
+}
+.hero-lead{
+  margin-top:24px;max-width:54ch;color:var(--ink-2);
+  font-size:clamp(15.5px,1.25vw,17.5px);line-height:1.58;letter-spacing:-.005em;
+}
+.hero-lead strong{color:var(--ink);font-weight:650}
+.hero-facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px;list-style:none}
+.hero-facts li{
+  display:inline-flex;align-items:baseline;gap:6px;
+  font-size:12.5px;font-weight:600;color:var(--ink-2);
+  padding:6px 12px 6px 10px;border:1px solid var(--line-strong);border-radius:999px;background:rgba(251,248,242,.45);
+}
+.hero-facts b{font-size:13.5px;font-weight:750;color:var(--brand);font-variant-numeric:tabular-nums}
+.spec-card{
+  position:relative;overflow:hidden;
+  background:var(--ink);color:#F6F1E8;border-radius:22px;padding:22px 24px 20px;
+  box-shadow:0 28px 56px -36px rgba(22,16,8,.7), inset 0 0 0 1px rgba(255,255,255,.05);
+}
+.spec-card::before{
+  content:"";position:absolute;inset:-40% -30% auto auto;width:280px;height:280px;border-radius:50%;
+  background:radial-gradient(circle, rgba(217,164,65,.2) 0%, rgba(217,164,65,0) 68%);pointer-events:none;
+}
+.spec-head{
+  position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  font-size:10.5px;font-weight:700;letter-spacing:.15em;text-transform:uppercase;color:#E4B36C;
+  padding-bottom:12px;border-bottom:1px solid rgba(246,241,232,.14);
+}
+.spec-head .live{display:inline-flex;align-items:center;gap:7px;color:#C9C0B1;letter-spacing:.1em}
+.spec-head .live::before{content:"";width:6px;height:6px;border-radius:50%;background:#E4B36C;box-shadow:0 0 0 3px rgba(228,179,108,.18)}
+.spec-list{position:relative;margin-top:4px}
+.spec-list div{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid rgba(246,241,232,.1)}
+.spec-list div:last-child{border-bottom:0}
+.spec-list dt{font-size:12px;font-weight:500;color:#BDB3A3;white-space:nowrap}
+.spec-list dd{font-size:13px;font-weight:600;color:#F6F1E8;text-align:right;letter-spacing:-.005em}
+.spec-list dd.mono{font-family:var(--mono);font-size:12px;font-weight:500;letter-spacing:0}
+.spec-note{position:relative;font-size:11.5px;line-height:1.5;color:#BDB3A3;margin-top:6px;padding-top:12px;border-top:1px solid rgba(246,241,232,.14)}
+.spec-note code{font-family:var(--mono);font-size:10.5px;color:#E9DCC8;background:rgba(246,241,232,.08);border-radius:4px;padding:1px 4px}
+
+/* Sections ---------------------------------------------------------- */
+.section{padding-top:clamp(58px,6vw,84px);scroll-margin-top:12px}
+.section-head{
+  display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);
+  gap:24px 48px;align-items:end;margin-bottom:24px;
+}
+.kicker{
+  display:flex;align-items:center;gap:9px;
+  font-size:11.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--brand);
+  margin-bottom:13px;
+}
+.kicker .num{
+  display:inline-grid;place-items:center;min-width:28px;height:22px;padding:0 6px;
+  border:1px solid rgba(140,62,29,.35);border-radius:999px;background:rgba(251,248,242,.55);
+  font-variant-numeric:tabular-nums;letter-spacing:.04em;
+}
+h2{
+  font-size:clamp(34px,3.7vw,52px);line-height:1.02;font-weight:740;letter-spacing:-.042em;color:var(--ink);
+  text-wrap:balance;
+}
+.section-lead{justify-self:end;max-width:48ch;color:var(--ink-2);font-size:15px;line-height:1.62;padding-bottom:4px}
+.section-lead code{font-size:.88em;background:rgba(251,248,242,.7);border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--ink)}
+
+/* Typography cards -------------------------------------------------- */
+.type-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;align-items:stretch}
+.type-card{
+  display:flex;flex-direction:column;min-width:0;
+  background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:21px;
+  box-shadow:var(--shadow-card);
+  transition:border-color .22s ease, box-shadow .22s ease;
+}
+.type-card.is-active{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand), var(--shadow-card)}
+.type-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
+.type-id{display:flex;align-items:center;gap:12px;min-width:0}
+.type-letter{
+  width:42px;height:42px;border-radius:12px;flex:none;
+  display:grid;place-items:center;
+  background:var(--surface-2);border:1px solid var(--line);
+  font-size:15px;font-weight:700;color:var(--ink);letter-spacing:-.02em;
+}
+.type-name{font-size:clamp(21px,1.9vw,27px);line-height:1.12;font-weight:700;letter-spacing:-.022em;color:var(--ink)}
+.type-kind{margin-top:4px;font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--ink-3)}
+.type-tag{
+  flex:none;font-size:9.5px;font-weight:750;letter-spacing:.11em;text-transform:uppercase;
+  color:var(--brand);background:rgba(140,62,29,.08);border:1px solid rgba(140,62,29,.25);
+  border-radius:999px;padding:5px 9px;margin-top:3px;
+}
+.type-desc{font-size:13px;line-height:1.55;color:var(--ink-2);margin-bottom:16px;text-wrap:pretty}
+.type-sample{
+  --bg:#F4ECD8;--fg:#2B2620;--muted:#6B5F4D;--accent:#8A4B24;--panel:#EAE0C8;
+  flex:1;display:flex;
+  background:var(--bg);color:var(--fg);
+  border:1px solid #D6C7AD;border-radius:15px;padding:21px 22px 20px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.42);
+}
+.sample-page{width:100%;font-size:16px;line-height:1.5}
+.sample-kicker{
+  font-family:var(--sans);font-size:10px;line-height:1.3;font-weight:700;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:6px;
+}
+.sample-title{font-size:23px;line-height:1.2;font-weight:700;letter-spacing:-.012em;margin-bottom:10px;color:var(--fg)}
+.sample-p{font-size:16px;line-height:1.5;margin-bottom:12px;text-wrap:pretty}
+.sample-p strong{font-weight:700}
+.sample-p em{font-style:italic}
+.sample-quote{
+  font-size:15px;line-height:1.45;font-style:italic;color:var(--fg);
+  border-left:2px solid var(--accent);padding:1px 0 2px 13px;
+}
+.type-meta{display:flex;flex-direction:column;flex:1;margin-top:18px;min-width:0}
+.pkg-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 0 10px;border-top:1px solid var(--line);
+}
+.meta-label{font-size:10.5px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3);white-space:nowrap}
+.pkg-chip{
+  font-size:11.5px;font-weight:600;color:var(--ink);
+  background:var(--surface-2);border:1px solid var(--line);border-radius:7px;padding:3px 8px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+.pkg-chip code{font-size:inherit}
+.file-list{display:grid;gap:4px;padding-bottom:16px}
+.file-list div{display:flex;align-items:baseline;gap:8px;min-width:0}
+.file-list dt{flex:none;width:78px;font-size:11px;font-weight:600;color:var(--ink-3)}
+.file-list dd{min-width:0;font-size:11px;color:var(--ink-2);overflow-wrap:anywhere}
+.file-list code{font-size:11px;letter-spacing:-.01em}
+.type-apply{
+  margin-top:auto;width:100%;min-height:42px;padding:8px 14px;
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  border:1px solid var(--line-strong);border-radius:11px;background:var(--surface);
+  font-size:13px;font-weight:650;color:var(--ink);cursor:pointer;text-align:center;
+  transition:background-color .18s ease, color .18s ease, border-color .18s ease, transform .18s ease;
+}
+.type-apply:hover{background:var(--surface-2);border-color:var(--ink-3)}
+.type-apply:active{transform:translateY(1px)}
+.type-apply .apply-arrow{width:15px;height:15px;flex:none;transition:transform .18s ease}
+.type-apply:hover .apply-arrow{transform:translateY(2px)}
+.apply-check{display:none;font-size:12px;line-height:1}
+.type-apply.is-active{background:var(--brand);border-color:var(--brand);color:var(--brand-ink)}
+.type-apply.is-active .apply-check{display:inline}
+.type-apply.is-active .apply-arrow{display:none}
+
+/* Workspace: preview sticky + theme grid ----------------------------- */
+.workspace{
+  display:grid;grid-template-columns:minmax(0,1.54fr) minmax(0,1fr);
+  gap:26px;align-items:start;scroll-margin-top:14px;
+}
+.preview-panel{
+  position:sticky;top:16px;min-width:0;scroll-margin-top:12px;
+  background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:16px;
+  box-shadow:0 28px 60px -44px rgba(44,31,14,.55), 0 1px 2px rgba(44,31,14,.05);
+}
+.preview-panel.is-flash{animation:panel-flash 1s ease}
+@keyframes panel-flash{
+  0%{box-shadow:0 0 0 0 rgba(140,62,29,.38), 0 28px 60px -44px rgba(44,31,14,.55)}
+  45%{box-shadow:0 0 0 5px rgba(140,62,29,.26), 0 28px 60px -44px rgba(44,31,14,.55)}
+  100%{box-shadow:0 0 0 0 rgba(140,62,29,0), 0 28px 60px -44px rgba(44,31,14,.55)}
+}
+.preview-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:11px;padding:0 2px}
+.pv-heading{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.02em;color:var(--ink)}
+.pv-heading .live-dot{width:7px;height:7px;border-radius:50%;background:var(--brand);box-shadow:0 0 0 3px rgba(140,62,29,.15);flex:none}
+.pv-dim{font-size:11px;font-weight:500;color:var(--ink-3);white-space:nowrap}
+.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.seg{
+  display:inline-flex;align-items:center;gap:2px;padding:3px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:11px;min-width:0;
+}
+.seg button{
+  appearance:none;-webkit-appearance:none;border:0;background:transparent;
+  min-height:30px;padding:0 12px;border-radius:8px;cursor:pointer;
+  font-size:12px;font-weight:600;letter-spacing:-.005em;color:var(--ink-2);white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;
+  transition:background-color .18s ease, color .18s ease, box-shadow .18s ease;
+}
+.seg button:hover{color:var(--ink);background:rgba(255,255,255,.55)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#FFF9F0;box-shadow:0 1px 2px rgba(31,27,22,.28)}
+.seg button[aria-pressed="true"]:hover{background:var(--ink);color:#FFF9F0}
+.device{
+  background:#191715;border-radius:17px;padding:9px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.07), 0 24px 38px -26px rgba(26,18,8,.62);
+}
+.screen-viewport{position:relative;width:100%;aspect-ratio:1024 / 600;overflow:hidden;background:#F4ECD8}
+.preview-viewport{border-radius:9px;background:#F4ECD8}
+.screen{
+  position:absolute;left:0;top:0;width:1024px;height:600px;
+  transform-origin:top left;transform:scale(var(--screen-scale,.25));
+  overflow:hidden;font-family:var(--sans);line-height:1.4;text-align:left;letter-spacing:0;
+  -webkit-font-smoothing:antialiased;
+}
+.screen *{box-sizing:border-box}
+
+/* Big reader screen (1024 × 600) ------------------------------------ */
+.reader-screen{background:var(--bg);color:var(--fg)}
+.r-topbar{
+  position:absolute;left:0;top:0;width:1024px;height:28px;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:0 56px;background:var(--bar);border-bottom:1px solid var(--border);
+  color:var(--muted);font-size:11px;line-height:1;letter-spacing:.01em;
+}
+.r-book{display:inline-flex;align-items:center;gap:6px;color:var(--fg);font-weight:650;min-width:0}
+.r-book svg{width:12px;height:12px;color:var(--accent);flex:none}
+.r-chapter{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r-page{
+  position:absolute;left:56px;top:28px;width:912px;height:528px;overflow:hidden;
+  color:var(--fg);font-family:var(--reading-font);font-size:16px;line-height:1.5;
+}
+.r-page > p{margin:0 0 9px}
+.r-kicker{
+  margin:3px 0 6px !important;
+  font-family:var(--sans);font-size:10.5px;line-height:1.2;font-weight:700;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--accent);
+}
+.r-title{
+  margin:0 0 10px !important;
+  font-family:var(--reading-font);font-weight:700;font-size:26px;line-height:1.2;letter-spacing:-.012em;color:var(--fg);
+}
+.r-page strong{font-weight:700}
+.r-page em{font-style:italic}
+.r-page blockquote{
+  margin:2px 0 11px;padding:0 0 0 14px;border-left:2px solid var(--accent);
+  font-style:italic;line-height:1.45;color:var(--fg);
+}
+.r-sub{
+  margin:11px 0 3px !important;
+  font-family:var(--reading-font);font-weight:700;font-size:16px;line-height:1.5;color:var(--fg);
+}
+.r-page ul{margin:0 0 9px;padding-left:23px}
+.r-page li{margin:0;padding-left:2px}
+.r-page li::marker{color:var(--accent)}
+.r-last{margin-bottom:0 !important}
+.r-footer{
+  position:absolute;left:0;top:556px;width:1024px;height:44px;
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;
+  padding:0 56px;background:var(--bar);border-top:1px solid var(--border);
+  color:var(--muted);font-size:11.5px;line-height:1.2;
+}
+.r-foot-title{font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r-foot-help{text-align:center;white-space:nowrap;letter-spacing:.005em}
+.r-foot-page{text-align:right;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.r-foot-page strong{font-weight:700;color:var(--fg)}
+
+/* Big library screen (1024 × 600) ----------------------------------- */
+.lib-screen{background:var(--bg);color:var(--fg)}
+.lib-title{
+  position:absolute;left:48px;top:19px;
+  font-size:32px;line-height:1.1;font-weight:750;letter-spacing:-.032em;color:var(--fg);
+}
+.lib-underline{position:absolute;left:48px;top:62px;width:46px;height:4px;border-radius:2px;background:var(--accent)}
+.lib-count{position:absolute;right:48px;top:31px;font-size:13px;line-height:1.2;font-weight:500;color:var(--muted)}
+.lib-rule{position:absolute;left:48px;width:928px;height:1px;background:var(--border)}
+.lib-rule--top{top:74px}
+.lib-rule--bottom{top:556px}
+.lib-search{
+  position:absolute;left:48px;top:86px;width:928px;height:38px;
+  display:flex;align-items:center;gap:9px;padding:0 12px 0 16px;
+  border-radius:10px;background:var(--panel);border:1px solid var(--border);
+  color:var(--muted);font-size:15px;line-height:1;font-weight:450;
+}
+.lib-search svg{width:16px;height:16px;flex:none}
+.lib-search .keycap{
+  margin-left:auto;min-width:25px;height:22px;border-radius:6px;
+  display:grid;place-items:center;background:var(--bg);border:1px solid var(--border);
+  font-size:11.5px;font-weight:650;color:var(--muted);
+}
+.lib-grid{
+  position:absolute;left:48px;top:140px;width:928px;
+  display:grid;grid-template-columns:repeat(4,232px);grid-auto-rows:194px;
+}
+.lib-book{position:relative;display:flex;flex-direction:column;align-items:center;min-width:0}
+.lib-book .sel-bg{
+  position:absolute;left:8px;top:-8px;width:216px;height:196px;border-radius:12px;background:transparent;
+}
+.lib-book.is-selected .sel-bg{background:var(--sel)}
+.lib-book .cover{position:relative;z-index:1}
+.lib-book.is-selected .cover{outline:2px solid var(--accent);outline-offset:1px}
+.lib-name{
+  position:relative;z-index:1;margin-top:6px;width:212px;text-align:center;
+  font-size:14px;line-height:17px;font-weight:650;color:var(--fg);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lib-author{
+  position:relative;z-index:1;margin-top:1px;width:212px;text-align:center;
+  font-size:12px;line-height:14px;font-weight:450;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.lib-hints{
+  position:absolute;left:48px;top:570px;width:928px;text-align:center;
+  font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;letter-spacing:.005em;
+}
+
+/* Covers (shared by big + mini library) ----------------------------- */
+.cover{
+  position:relative;display:flex;flex-direction:column;flex:none;
+  width:100px;height:150px;padding:10px 9px 9px;border-radius:3px;border:1px solid transparent;
+  overflow:hidden;text-align:left;line-height:1.2;letter-spacing:0;
+  color:var(--fg);background:var(--panel);
+}
+.cover--0{background:var(--accent);color:var(--bg)}
+.cover--1{background:var(--panel);color:var(--fg);border-color:var(--border)}
+.cover--2{background:var(--fg);color:var(--bg)}
+.cover--3{background:var(--sel);color:var(--fg);border-color:var(--border)}
+.cover--4{background:var(--panel);color:var(--fg);border-color:var(--border)}
+.cover--5{background:var(--bar);color:var(--fg);border-color:var(--border)}
+.cover--6{background:var(--accent);color:var(--bg)}
+.cover--7{background:var(--sel);color:var(--fg);border-color:var(--border)}
+.cover-art{position:absolute;left:0;top:0;width:100%;height:auto;opacity:.82;pointer-events:none}
+.cover-kicker{
+  position:relative;z-index:1;font-size:5px;line-height:1.3;font-weight:700;
+  letter-spacing:.12em;text-transform:uppercase;opacity:.82;padding-right:34px;
+}
+.cover-title{
+  position:relative;z-index:1;margin-top:auto;
+  font-size:10.5px;line-height:1.1;font-weight:700;letter-spacing:-.015em;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;overflow-wrap:anywhere;
+}
+.cover-author{
+  position:relative;z-index:1;margin-top:4px;font-size:6px;line-height:1.25;font-weight:600;
+  opacity:.82;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.cover-progress{position:absolute;left:0;bottom:0;height:4px;background:var(--accent);z-index:2}
+.cover--0 .cover-progress,.cover--6 .cover-progress{background:var(--bg)}
+
+/* Mini reader screen (scaled inside theme cards) -------------------- */
+.mini-screen{background:var(--bg);color:var(--fg)}
+.mini-reader .mr-topbar{
+  position:absolute;left:0;top:0;width:1024px;height:42px;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 48px;
+  background:var(--bar);border-bottom:1px solid var(--border);color:var(--muted);font-size:22px;line-height:1;
+}
+.mini-reader .mr-book{display:inline-flex;align-items:center;gap:9px;color:var(--fg);font-weight:700;letter-spacing:-.01em}
+.mini-reader .mr-topbar svg{width:24px;height:24px;color:var(--accent);flex:none}
+.mini-reader .mr-chapter{font-weight:500;white-space:nowrap}
+.mini-reader .mr-page{
+  position:absolute;left:50px;top:55px;width:924px;height:494px;overflow:hidden;
+  color:var(--fg);font-family:var(--reading-font);font-size:33px;line-height:1.42;
+}
+.mini-reader .mr-kicker{
+  display:block;margin:0 0 7px;font-family:var(--sans);font-size:21px;line-height:1.2;font-weight:750;
+  letter-spacing:.13em;text-transform:uppercase;color:var(--accent);
+}
+.mini-reader .mr-title{
+  display:block;margin:0 0 13px;font-family:var(--reading-font);font-size:55px;line-height:1.1;
+  font-weight:700;letter-spacing:-.015em;color:var(--fg);
+}
+.mini-reader .mr-p{display:block;margin:0 0 12px;font-family:var(--reading-font)}
+.mini-reader .mr-p strong{font-weight:700}
+.mini-reader .mr-p em{font-style:italic}
+.mini-reader .mr-quote{
+  display:block;margin:0 0 12px;padding-left:20px;border-left:5px solid var(--accent);
+  font-family:var(--reading-font);font-size:30px;line-height:1.35;font-style:italic;
+}
+.mini-reader .mr-footer{
+  position:absolute;left:0;bottom:0;width:1024px;height:46px;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 48px;
+  background:var(--bar);border-top:1px solid var(--border);color:var(--muted);font-size:21px;line-height:1;
+}
+
+/* Mini library screen (scaled inside theme cards) ------------------- */
+.mini-library .ml-head{
+  position:absolute;left:48px;top:18px;width:928px;
+  display:flex;align-items:flex-end;justify-content:space-between;gap:16px;
+}
+.mini-library .ml-title{font-size:60px;line-height:1;font-weight:800;letter-spacing:-.036em;color:var(--fg)}
+.mini-library .ml-count{font-size:24px;line-height:1.2;font-weight:500;color:var(--muted);margin-bottom:8px}
+.mini-library .ml-underline{position:absolute;left:48px;top:90px;width:84px;height:7px;border-radius:4px;background:var(--accent)}
+.mini-library .ml-rule{position:absolute;left:48px;top:108px;width:928px;height:1px;background:var(--border)}
+.mini-library .ml-search{
+  position:absolute;left:48px;top:120px;width:928px;height:58px;
+  display:flex;align-items:center;gap:14px;padding:0 18px;
+  border-radius:14px;background:var(--panel);border:1px solid var(--border);
+  color:var(--muted);font-size:26px;line-height:1;font-weight:450;
+}
+.mini-library .ml-search svg{width:30px;height:30px;flex:none}
+.mini-library .ml-key{
+  margin-left:auto;width:40px;height:36px;border-radius:9px;
+  display:grid;place-items:center;background:var(--bg);border:1px solid var(--border);
+  font-size:22px;font-weight:700;color:var(--muted);
+}
+.mini-library .ml-grid{
+  position:absolute;left:48px;top:198px;width:928px;
+  display:grid;grid-template-columns:repeat(4,232px);grid-auto-rows:176px;
+}
+.mini-library .ml-book{position:relative;display:flex;justify-content:center;padding-top:4px}
+.mini-library .ml-sel{position:absolute;left:50px;top:-6px;width:132px;height:160px;border-radius:14px;background:transparent}
+.mini-library .ml-book.is-selected .ml-sel{background:var(--sel)}
+.mini-library .ml-book .cover{position:relative;z-index:1;width:90px;height:134px;padding:11px 9px 9px}
+.mini-library .ml-book.is-selected .cover{outline:4px solid var(--accent);outline-offset:2px}
+.mini-library .cover-art{opacity:.5}
+.mini-library .cover-kicker,.mini-library .cover-author{display:none}
+.mini-library .cover-title{font-size:22px;line-height:1.04;-webkit-line-clamp:3;letter-spacing:-.02em}
+.mini-library .cover-progress{height:6px}
+.mini-library .ml-foot{
+  position:absolute;left:0;top:560px;width:1024px;height:40px;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--bar);border-top:1px solid var(--border);color:var(--muted);font-size:21px;font-weight:500;
+}
+
+/* Preview meta + palette -------------------------------------------- */
+.pv-info{margin-top:12px;padding:0 2px}
+.pv-top{display:flex;align-items:center;justify-content:space-between;gap:7px 14px;flex-wrap:wrap;margin-bottom:5px}
+.pv-name-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.pv-index{
+  display:inline-flex;align-items:center;white-space:nowrap;
+  font-size:9.5px;font-weight:750;letter-spacing:.1em;text-transform:uppercase;color:var(--brand);
+  background:rgba(140,62,29,.07);border:1px solid rgba(140,62,29,.2);border-radius:999px;padding:3px 7px;
+}
+.pv-name{font-size:24px;line-height:1.1;font-weight:750;letter-spacing:-.03em;color:var(--ink)}
+.pv-font{font-size:12.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.pv-desc{font-size:12.5px;line-height:1.5;color:var(--ink-2);max-width:78ch;text-wrap:pretty;margin-bottom:10px}
+.pv-metrics{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.metric{
+  display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+  font-size:11px;font-weight:550;color:var(--ink-2);
+  background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 5px 4px 9px;
+  font-variant-numeric:tabular-nums;
+}
+.metric b{font-size:9.5px;font-weight:750;letter-spacing:.05em;color:var(--ok-ink);background:var(--ok-bg);border:1px solid var(--ok-line);border-radius:999px;padding:2px 6px}
+.copy-btn{
+  appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--line-strong);
+  background:var(--surface);color:var(--ink);font-size:11.5px;font-weight:650;cursor:pointer;white-space:nowrap;
+  transition:background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+.copy-btn:hover{background:var(--surface-2);border-color:var(--ink-3)}
+.copy-btn svg{width:13px;height:13px;flex:none}
+.copy-btn.is-copied{border-color:#6FA177;background:var(--ok-bg);color:var(--ok-ink)}
+.palette{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px}
+.palette-chip{
+  appearance:none;-webkit-appearance:none;display:flex;align-items:center;gap:5px;min-width:0;
+  min-height:40px;padding:5px 6px;border-radius:9px;border:1px solid var(--line);
+  background:var(--surface-2);cursor:pointer;text-align:left;
+  transition:background-color .16s ease, border-color .16s ease, transform .16s ease;
+}
+.palette-chip:hover{background:var(--surface);border-color:var(--line-strong);transform:translateY(-1px)}
+.palette-chip.is-copied{border-color:#6FA177;background:var(--ok-bg)}
+.pc-dot{width:11px;height:11px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px rgba(20,15,8,.2)}
+.pc-text{display:flex;flex-direction:column;min-width:0;gap:1px}
+.pc-label{font-size:8.5px;line-height:1.15;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+.pc-hex{font-family:var(--mono);font-size:10px;line-height:1.25;font-weight:600;color:var(--ink);letter-spacing:-.02em}
+.pv-foot{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;margin-top:7px}
+.pv-hint{font-size:11px;line-height:1.4;color:var(--ink-3)}
+.copy-btn--small{min-height:28px;padding:0 9px;font-size:11px}
+
+/* Theme grid -------------------------------------------------------- */
+.themes-pane{min-width:0}
+.pane-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:2px 2px 11px}
+.pane-title{font-size:14px;font-weight:700;letter-spacing:-.01em;color:var(--ink)}
+.pane-count{font-size:11.5px;font-weight:550;color:var(--ink-3)}
+.theme-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.theme-card{
+  appearance:none;-webkit-appearance:none;position:relative;min-width:0;
+  display:flex;flex-direction:column;gap:8px;padding:11px;text-align:left;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;color:var(--ink);cursor:pointer;
+  font:inherit;letter-spacing:0;
+  transition:transform .18s ease, border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+}
+.theme-card:hover{transform:translateY(-2px);border-color:var(--line-strong);box-shadow:0 18px 30px -24px rgba(44,31,14,.55)}
+.theme-card:active{transform:translateY(0)}
+.theme-card.is-active{border-color:var(--brand);background:#FCF9F4;box-shadow:0 0 0 1px var(--brand), 0 18px 32px -25px rgba(44,31,14,.55)}
+.tc-check{
+  position:absolute;left:-7px;top:-7px;z-index:5;width:24px;height:24px;border-radius:50%;
+  display:none;place-items:center;background:var(--brand);color:#FFF9F0;
+  box-shadow:0 0 0 3px var(--shell-bg), 0 2px 5px rgba(30,20,10,.25);
+}
+.tc-check svg{width:13px;height:13px}
+.theme-card.is-active .tc-check{display:grid}
+.tc-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;padding:0 2px}
+.tc-name{display:inline-flex;align-items:center;gap:5px;min-width:0;font-size:14px;font-weight:700;letter-spacing:-.015em;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tc-tag{
+  flex:none;font-size:8px;line-height:1.2;font-weight:750;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--brand);background:rgba(140,62,29,.08);border:1px solid rgba(140,62,29,.22);
+  border-radius:999px;padding:2px 5px;
+}
+.tc-ratio{
+  flex:none;font-size:10px;line-height:1.2;font-weight:700;color:var(--ok-ink);
+  background:var(--ok-bg);border:1px solid var(--ok-line);border-radius:999px;padding:3px 6px;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.tc-minis{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mini-wrap{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mini-label{
+  display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 2px;
+  font-size:8.5px;line-height:1.2;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);
+}
+.mini-font{letter-spacing:0;text-transform:none;font-weight:600;font-size:9px;white-space:nowrap}
+.mini-viewport{border-radius:8px;box-shadow:0 0 0 1px rgba(44,31,14,.16), 0 1px 2px rgba(44,31,14,.08);background:#F4ECD8}
+.tc-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:1px 2px 0;min-width:0}
+.tc-swatches{display:inline-flex;align-items:center;gap:3px;flex:none}
+.sw{width:10px;height:10px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(20,15,8,.22);flex:none}
+.tc-accent{font-size:9px;line-height:1.2;font-weight:600;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* Summary / implementation ----------------------------------------- */
+.impl-block + .impl-block{margin-top:38px}
+.impl-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px 24px;flex-wrap:wrap;margin-bottom:14px}
+.impl-head h3{display:inline-flex;align-items:center;gap:9px;font-size:18px;line-height:1.2;font-weight:720;letter-spacing:-.02em;color:var(--ink)}
+.impl-head h3 span{
+  display:inline-grid;place-items:center;min-width:24px;height:20px;padding:0 6px;border-radius:999px;
+  background:var(--ink);color:#FFF9F0;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;
+}
+.impl-head p{font-size:12.5px;color:var(--ink-3);line-height:1.5}
+.impl-themes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.token-card{
+  min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px 18px 14px;
+  box-shadow:0 1px 2px rgba(44,31,14,.04);
+}
+.token-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px}
+.token-title{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.token-num{font-family:var(--mono);font-size:10.5px;font-weight:600;color:var(--brand);letter-spacing:.02em}
+.token-title h4{font-size:16px;line-height:1.2;font-weight:720;letter-spacing:-.02em;color:var(--ink)}
+.token-tag{
+  font-size:8.5px;font-weight:750;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-2);
+  background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:2px 6px;
+}
+.token-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 10px;margin-bottom:11px}
+.token-grid div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.token-grid dt{font-family:var(--mono);font-size:9.5px;line-height:1.2;font-weight:600;color:var(--ink-3);letter-spacing:.01em}
+.token-grid dd{display:flex;align-items:center;gap:6px;min-width:0}
+.tok-dot{width:11px;height:11px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px rgba(20,15,8,.22)}
+.token-grid code{font-size:11.5px;line-height:1.3;font-weight:600;color:var(--ink);letter-spacing:-.015em}
+.token-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--line)}
+.token-foot .metric{font-size:10.5px;padding:3px 4px 3px 8px}
+.impl-fonts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}
+.impl-font{
+  min-width:0;display:flex;flex-direction:column;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px 18px 16px;
+  box-shadow:0 1px 2px rgba(44,31,14,.04);
+}
+.impl-font-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:11px}
+.impl-font-head .over{display:block;font-size:9.5px;font-weight:750;letter-spacing:.11em;text-transform:uppercase;color:var(--brand);margin-bottom:3px}
+.impl-font-head h4{font-size:18px;line-height:1.15;font-weight:720;letter-spacing:-.022em;color:var(--ink)}
+.impl-pkg{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid var(--line);font-size:11px;min-width:0}
+.impl-pkg span{color:var(--ink-3);font-weight:600;white-space:nowrap}
+.impl-pkg code{font-size:11px;font-weight:600;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:2px 6px;overflow-wrap:anywhere;text-align:right}
+.impl-paths{display:flex;flex-direction:column;gap:0;margin-top:4px;border-top:1px solid var(--line);flex:1}
+.impl-paths div{display:flex;flex-direction:column;gap:1px;padding:7px 0;border-bottom:1px solid var(--line)}
+.impl-paths div:last-child{border-bottom:0;padding-bottom:0}
+.impl-paths dt{font-size:9.5px;font-weight:750;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3)}
+.impl-paths dd{min-width:0}
+.impl-paths code{font-size:10.5px;line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere;letter-spacing:-.015em}
+.impl-notes{
+  margin-top:24px;list-style:none;display:grid;gap:8px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+  font-size:12.5px;line-height:1.6;color:var(--ink-2);
+}
+.impl-notes li{position:relative;padding-left:16px}
+.impl-notes li::before{content:"";position:absolute;left:2px;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--brand)}
+.impl-notes strong{color:var(--ink);font-weight:650}
+.impl-notes code{font-size:.9em;color:var(--ink);background:rgba(251,248,242,.8);border:1px solid var(--line);border-radius:4px;padding:0 3px}
+
+/* Footer + toast ---------------------------------------------------- */
+.site-footer{margin-top:clamp(64px,7vw,100px);border-top:1px solid rgba(198,185,166,.55)}
+.site-footer .wrap{display:flex;align-items:center;justify-content:space-between;gap:12px 28px;flex-wrap:wrap;padding-top:24px;padding-bottom:38px}
+.foot-brand{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.foot-brand span{font-weight:500;color:var(--ink-3);letter-spacing:0}
+.foot-note{font-size:11.5px;line-height:1.5;color:var(--ink-3);max-width:70ch}
+.toast{
+  position:fixed;left:50%;bottom:26px;z-index:100;transform:translate(-50%,14px);
+  max-width:min(520px,calc(100vw - 32px));padding:10px 16px;border-radius:999px;
+  background:var(--ink);color:#FFF9F0;font-size:13px;font-weight:600;line-height:1.35;text-align:center;
+  box-shadow:0 18px 40px -14px rgba(0,0,0,.45);opacity:0;pointer-events:none;
+  transition:opacity .2s ease, transform .2s ease;
+}
+.toast.is-visible{opacity:1;transform:translate(-50%,0)}
+
+/* Responsive -------------------------------------------------------- */
+@media (min-width:1161px) and (max-height:750px){
+  .preview-panel{padding:12px 14px}
+  .preview-head{margin-bottom:8px}
+  .controls{margin-bottom:9px}
+  .pv-info{margin-top:10px}
+  .palette-chip{min-height:36px}
+  .pv-hint{display:none}
+  .pv-foot{justify-content:flex-end;margin-top:6px}
+}
+@media (min-width:1161px) and (max-height:700px){
+  .preview-panel{top:8px}
+  .pv-desc{display:none}
+}
+@media (max-width:1160px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  .preview-panel{position:static}
+  .theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tc-minis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .pv-desc{max-width:72ch}
+}
+@media (max-width:1040px){
+  .hero{grid-template-columns:minmax(0,1fr);gap:30px;align-items:start}
+  .spec-card{max-width:560px}
+  .section-head{grid-template-columns:minmax(0,1fr);gap:14px}
+  .section-lead{justify-self:start;max-width:62ch}
+  .impl-fonts{grid-template-columns:minmax(0,1fr)}
+  .impl-themes{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:960px){
+  .type-grid{grid-template-columns:minmax(0,1fr);max-width:720px;margin-inline:auto}
+  .type-name{font-size:27px}
+  .type-letter{width:46px;height:46px;font-size:16px}
+}
+@media (max-width:720px){
+  .wrap{width:calc(100% - 32px)}
+  .masthead-inner{min-height:62px;gap:12px}
+  .brand-sub{display:none}
+  .nav a{padding:8px;font-size:13px}
+  h1{font-size:clamp(48px,14vw,72px)}
+  .spec-card{padding:18px 18px 16px;border-radius:18px}
+  .theme-grid{grid-template-columns:minmax(0,1fr)}
+  .tc-minis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .preview-panel{padding:12px;border-radius:18px}
+  .device{padding:6px;border-radius:13px}
+  .palette{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .pv-metrics{justify-content:flex-start}
+  .token-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .token-card{padding:14px 14px 12px}
+  .controls{align-items:stretch}
+  .seg{max-width:100%}
+  .seg button{padding:0 10px}
+  .seg--font{flex:1 1 auto;justify-content:space-between}
+  .section-lead{font-size:14.5px}
+}
+@media (max-width:440px){
+  .palette{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .controls .seg:first-child{flex:1 1 100%}
+  .controls .seg:first-child button{flex:1}
+  .seg--font button{flex:1;padding:0 6px;font-size:11.5px}
+  .nav a:first-child{display:none}
+}
+@media (pointer:coarse){
+  .seg button{min-height:38px}
+  .theme-card{padding:12px}
+  .palette-chip{min-height:46px}
+  .copy-btn{min-height:38px}
+  .type-apply{min-height:46px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important;scroll-behavior:auto !important}
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="#contenido" aria-label="ereader, inicio de la página">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.2 5 7.6 4.5 4.5 5v13c3.1-.5 5.7 0 7.5 1.5 1.8-1.5 4.4-2 7.5-1.5V5c-3.1-.5-5.7 0-7.5 1.5Z"/><path d="M12 6.5v13"/></svg>
+      </span>
+      <span class="brand-word">ereader</span>
+      <span class="brand-sub">Taller de diseño</span>
+    </a>
+    <nav class="nav" aria-label="Secciones de la página">
+      <a href="#tipografias">Tipografía</a>
+      <a href="#themes">Themes</a>
+      <a href="#resumen">Resumen</a>
+    </nav>
+  </div>
+</header>
+
+<main id="contenido" tabindex="-1">
+  <div class="hero wrap">
+    <div class="hero-copy">
+      <p class="eyebrow">Selector de diseño <span class="sep" aria-hidden="true"></span> Lectura EPUB <span class="sep" aria-hidden="true"></span> 1024 × 600</p>
+      <h1 id="hero-title"><span class="line">Elegí cómo</span> <em>se lee.</em></h1>
+      <p class="hero-lead">Tres tipografías de lectura y diez themes de color para <strong>ereader</strong>. Probá combinaciones en la vista previa, mirá cómo cambian el lector y la biblioteca, y llevate los valores exactos al código.</p>
+      <ul class="hero-facts" aria-label="Contenido del selector">
+        <li><b>3</b> tipografías</li>
+        <li><b>10</b> themes</li>
+        <li><b>1</b> pantalla de 1024 × 600</li>
+      </ul>
+    </div>
+    <aside class="spec-card" aria-label="Ficha técnica de la app">
+      <div class="spec-head"><span>Ficha técnica</span><span class="live">en vivo</span></div>
+      <dl class="spec-list">
+        <div><dt>Pantalla</dt><dd>1024 × 600 px</dd></div>
+        <div><dt>Área de página</dt><dd>912 × 528 px · em 16</dd></div>
+        <div><dt>Interlineado</dt><dd>1.5</dd></div>
+        <div><dt>Stack</dt><dd class="mono">Alpine · SDL2 · MuPDF</dd></div>
+      </dl>
+      <p class="spec-note">Fuentes reales cargadas desde <code>fonts/</code>. Funciona offline con <code>file://</code>, sin pedir nada a la red.</p>
+    </aside>
+  </div>
+
+  <section class="section wrap" id="tipografias" aria-labelledby="typo-title">
+    <header class="section-head">
+      <div>
+        <p class="kicker"><span class="num">01</span> Tipografía</p>
+        <h2 id="typo-title">Tres voces, un mismo texto</h2>
+      </div>
+      <p class="section-lead">Misma página, mismo cuerpo de 16 px y mismo interlineado de 1.5. Cambia la voz: las tres se instalan desde Alpine edge y se pueden cargar con el loader de fuentes de MuPDF.</p>
+    </header>
+    <div class="type-grid" id="type-grid"></div>
+  </section>
+
+  <section class="section wrap" id="themes" aria-labelledby="themes-title">
+    <header class="section-head">
+      <div>
+        <p class="kicker"><span class="num">02</span> Themes + vista previa</p>
+        <h2 id="themes-title">Diez climas para leer</h2>
+      </div>
+      <p class="section-lead">Tocá una tarjeta para aplicar su paleta a la vista previa. La pantalla queda fija mientras recorrés la grilla; alterná entre <strong>Lector</strong> y <strong>Biblioteca</strong> y probá las tres tipografías.</p>
+    </header>
+
+    <div class="workspace">
+      <aside class="preview-panel" id="preview-panel" aria-label="Vista previa interactiva">
+        <div class="preview-head">
+          <div class="pv-heading"><span class="live-dot" aria-hidden="true"></span> Vista previa <span class="pv-dim">1024 × 600 px · escalada</span></div>
+        </div>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Vista de la pantalla">
+            <button type="button" data-view="reader" aria-pressed="true">Lector</button>
+            <button type="button" data-view="library" aria-pressed="false">Biblioteca</button>
+          </div>
+          <div class="seg seg--font" role="group" aria-label="Tipografía de lectura">
+            <button type="button" data-font-choice="merriweather" aria-pressed="true" title="Merriweather">Merriweather</button>
+            <button type="button" data-font-choice="libertine" aria-pressed="false" title="Linux Libertine">Libertine</button>
+            <button type="button" data-font-choice="sourcesans" aria-pressed="false" title="Source Sans 3">Source Sans</button>
+          </div>
+        </div>
+        <div class="device">
+          <div class="screen-viewport preview-viewport" id="preview-viewport" role="img" aria-label="Vista previa del lector"></div>
+        </div>
+        <div class="pv-info" id="pv-info"></div>
+      </aside>
+
+      <div class="themes-pane">
+        <div class="pane-head">
+          <span class="pane-title">Elegí un theme</span>
+          <span class="pane-count">3 bases + 7 nuevos</span>
+        </div>
+        <div class="theme-grid" id="theme-grid" role="group" aria-label="Themes de color"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section wrap" id="resumen" aria-labelledby="summary-title">
+    <header class="section-head">
+      <div>
+        <p class="kicker"><span class="num">03</span> Resumen para implementar</p>
+        <h2 id="summary-title">Todo listo para copiar</h2>
+      </div>
+      <p class="section-lead">Tokens finales de cada theme y rutas exactas de las fuentes dentro del contenedor. Cada bloque tiene su botón para copiar; los valores ya están redondeados a hex de 6 dígitos.</p>
+    </header>
+
+    <div class="impl-block">
+      <div class="impl-head">
+        <h3>Themes <span>10</span></h3>
+        <p>Ordenados por número de theme. <code>bar</code> es el color opcional de barra superior y footer.</p>
+      </div>
+      <div class="impl-themes" id="impl-themes"></div>
+    </div>
+
+    <div class="impl-block">
+      <div class="impl-head">
+        <h3>Tipografías <span>3</span></h3>
+        <p>Paquete Alpine, familia CSS y las cuatro variantes de archivo.</p>
+      </div>
+      <div class="impl-fonts" id="impl-fonts"></div>
+    </div>
+
+    <ul class="impl-notes">
+      <li><strong>Bases refinadas:</strong> Papel, Noche y Claro conservan la paleta original de la app; se ajustaron <code>muted</code>, <code>sel</code> y se definió <code>bar</code> para que los textos secundarios también superen 4.5:1 sobre <code>panel</code>, <code>sel</code> y <code>bar</code>. Todos los temas superan 7:1 en texto/fondo y 4.5:1 en acento/fondo y acento/panel.</li>
+      <li><strong>Fuentes en la app:</strong> las rutas son las del contenedor Alpine. El loader de MuPDF debe reconocer las familias <code>Merriweather</code>, <code>Linux Libertine</code> y <code>Source Sans 3</code> y aceptar el nombre en <code>font-family</code>; la UI sigue usando <code>InterVariable.ttf</code>.</li>
+      <li><strong>En este HTML:</strong> las fuentes se cargan con <code>@font-face</code> desde <code>fonts/</code> (archivos originales de los paquetes <code>font-merriweather</code>, <code>font-linux-libertine</code>, <code>font-source-sans</code> e <code>font-inter</code> de Alpine edge). No hay dependencias externas ni pedidos de red.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p class="foot-brand">ereader <span>· selector de tipografía y themes</span></p>
+    <p class="foot-note">Hecho para la pantalla de 1024 × 600. Fuentes bajo OFL 1.1 / GPL con excepción de fuente; archivos originales de Alpine edge.</p>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  /* ------------------------------------------------------------------ */
+  /* Datos                                                               */
+  /* ------------------------------------------------------------------ */
+  const TOKEN_KEYS = ["bg", "fg", "muted", "accent", "panel", "border", "sel", "bar"];
+  const TOKEN_NAMES = {
+    bg: "Fondo", fg: "Texto", muted: "Texto secundario", accent: "Acento",
+    panel: "Panel", border: "Borde", sel: "Selección", bar: "Barra y footer"
+  };
+
+  const THEMES = [
+    {
+      id: "papel", name: "Papel", base: true,
+      desc: "Papel cálido, tinta marrón y acento terracota. La paleta original, con el texto secundario apenas afinado.",
+      tokens: { bg: "#F4ECD8", fg: "#2B2620", muted: "#6B5F4D", accent: "#8A4B24", panel: "#EAE0C8", border: "#CFBE9E", sel: "#E8DEC8", bar: "#EDE2CC" }
+    },
+    {
+      id: "noche", name: "Noche", base: true,
+      desc: "Carbón neutro con tinta hueso y un ámbar cálido. Lectura nocturna sin brillo azulado.",
+      tokens: { bg: "#1B1B1D", fg: "#D8D3C7", muted: "#A09A8D", accent: "#D9A441", panel: "#252528", border: "#3A3A3F", sel: "#303035", bar: "#202023" }
+    },
+    {
+      id: "claro", name: "Claro", base: true,
+      desc: "Blanco papel limpio, tinta casi negra y azul profundo. Mínimo ruido visual para leer de día.",
+      tokens: { bg: "#FAFAF7", fg: "#1E1E1E", muted: "#5F5F5B", accent: "#2F5D8A", panel: "#EFEFEA", border: "#D8D8D1", sel: "#E5EAF0", bar: "#F1F1EC" }
+    },
+    {
+      id: "grafito", name: "Grafito", base: false,
+      desc: "Negro neutro de alto contraste con un acento agua. Máxima nitidez, también con luz ambiente.",
+      tokens: { bg: "#101112", fg: "#F4F4F2", muted: "#A7A9AD", accent: "#7DD3C7", panel: "#1B1D20", border: "#33373D", sel: "#272B31", bar: "#17191C" }
+    },
+    {
+      id: "sepia", name: "Sepia", base: false,
+      desc: "Más tostado que Papel, con acento óxido. Aire de libro viejo sin sacrificar legibilidad.",
+      tokens: { bg: "#EFE0C6", fg: "#3A2A1A", muted: "#6A543D", accent: "#903F1A", panel: "#E5D2B2", border: "#CBB28B", sel: "#E2CBA4", bar: "#E7D5B8" }
+    },
+    {
+      id: "ambar", name: "Ámbar", base: false,
+      desc: "Marrón profundo y tinta dorada, como leer junto a una lámpara. Cálido para la noche.",
+      tokens: { bg: "#2B1E10", fg: "#F2E3C6", muted: "#C4AA84", accent: "#F0B24A", panel: "#382815", border: "#513C22", sel: "#46331C", bar: "#332413" }
+    },
+    {
+      id: "rosa", name: "Rosa", base: false,
+      desc: "Crema rosado y tinta ciruela, con acento frambuesa. Suave y luminoso, sin empalagar.",
+      tokens: { bg: "#F7E9E4", fg: "#362624", muted: "#745853", accent: "#9B3D4A", panel: "#EFDAD3", border: "#D9BDB5", sel: "#EDD8D2", bar: "#F0DDD7" }
+    },
+    {
+      id: "bosque", name: "Bosque", base: false,
+      desc: "Verde musgo oscuro con tinta salvia y acento brote. Verde y profundo, descansa la vista.",
+      tokens: { bg: "#1C2A22", fg: "#DDE6D5", muted: "#A6BAA7", accent: "#9FD08F", panel: "#24362B", border: "#364D3E", sel: "#2C4235", bar: "#1F2F26" }
+    },
+    {
+      id: "salvia", name: "Salvia", base: false,
+      desc: "Verde grisáceo muy claro con tinta bosque y acento verde profundo. Fresco y calmo para leer de día.",
+      tokens: { bg: "#E9EFE5", fg: "#1F2D25", muted: "#4F6356", accent: "#2C684C", panel: "#DCE5D6", border: "#BFCDB8", sel: "#D3E0CD", bar: "#E0E8DB" }
+    },
+    {
+      id: "azul-noche", name: "Azul noche", base: false,
+      desc: "Azul marino profundo, tinta niebla y acento celeste. Frío, sobrio y cómodo en oscuridad.",
+      tokens: { bg: "#131C2B", fg: "#D6DFEA", muted: "#96A9BE", accent: "#7FB5E6", panel: "#1B2739", border: "#2B3C55", sel: "#24364D", bar: "#182334" }
+    }
+  ];
+
+  const FONTS = [
+    {
+      id: "merriweather", name: "Merriweather", short: "Merriweather", kind: "Serif de pantalla", base: true,
+      pkg: "font-merriweather", pkgVer: "2.001-r1", family: "Merriweather",
+      stack: "'Merriweather', Georgia, 'Times New Roman', serif",
+      dir: "/usr/share/fonts/merriweather",
+      desc: "Serif robusta diseñada para pantallas: x alta, remates firmes y mucho carácter. Es la que usa la app hoy.",
+      files: { regular: "Merriweather-Regular.otf", bold: "Merriweather-Bold.otf", italic: "Merriweather-Italic.otf", bolditalic: "Merriweather-BoldItalic.otf" }
+    },
+    {
+      id: "libertine", name: "Linux Libertine", short: "Libertine", kind: "Serif editorial", base: false,
+      pkg: "font-linux-libertine", pkgVer: "5.3.0-r3", family: "Linux Libertine",
+      stack: "'Linux Libertine', 'Palatino Linotype', Georgia, serif",
+      dir: "/usr/share/fonts/linux-libertine",
+      desc: "Aire de libro impreso: más compacta y elegante, con cursivas expresivas. Ideal para una lectura de ritmo clásico.",
+      files: { regular: "LinLibertine_Rah.ttf", bold: "LinLibertine_RBah.ttf", italic: "LinLibertine_RIah.ttf", bolditalic: "LinLibertine_RBIah.ttf" }
+    },
+    {
+      id: "sourcesans", name: "Source Sans 3", short: "Source Sans", kind: "Sans humanista", base: false,
+      pkg: "font-source-sans", pkgVer: "3.052-r0", family: "Source Sans 3",
+      stack: "'Source Sans 3', 'Segoe UI', system-ui, sans-serif",
+      dir: "/usr/share/fonts/source-sans",
+      desc: "Sans humanista limpia y abierta, muy legible en tamaños chicos. Descansa la vista en sesiones largas.",
+      files: { regular: "SourceSans3-Regular.otf", bold: "SourceSans3-Bold.otf", italic: "SourceSans3-It.otf", bolditalic: "SourceSans3-BoldIt.otf" }
+    }
+  ];
+
+  const BOOKS = [
+    { title: "The Pragmatic Programmer", author: "Hunt & Thomas", kicker: "A practical guide", cls: 0, motif: 1, progress: 62 },
+    { title: "Designing Data-Intensive Applications", author: "Martin Kleppmann", kicker: "Data systems", cls: 1, motif: 0, progress: 34 },
+    { title: "Rework", author: "Fried & Hansson", kicker: "Change the way", cls: 2, motif: 2, progress: 88 },
+    { title: "Team Topologies", author: "Skelton & Pais", kicker: "Organization", cls: 3, motif: 3, progress: 12 },
+    { title: "The Clean Coder", author: "Robert C. Martin", kicker: "Craftsmanship", cls: 4, motif: 6, progress: 47 },
+    { title: "An Elegant Puzzle", author: "Will Larson", kicker: "Systems of eng.", cls: 5, motif: 4, progress: 21 },
+    { title: "Continuous Delivery", author: "Humble & Farley", kicker: "Reliable software", cls: 6, motif: 5, progress: 73 },
+    { title: "Escaping the Build Trap", author: "Melissa Perri", kicker: "Product work", cls: 7, motif: 7, progress: 8 }
+  ];
+
+  const SAMPLE_PARAGRAPH = "Hay libros que se leen rápido y libros que se quedan. Al cerrar la última página no recordamos cada frase, sino una atmósfera: <strong>una luz, una voz, la paciencia de un personaje</strong>. Leer despacio es una forma de hospitalidad; la tipografía y la distancia entre las líneas también dicen algo. Cuando están bien elegidas, desaparecen. <em><strong>Volver a una página</strong> es volver a casa.</em>";
+
+  const ICONS = {
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6.5C10.2 5 7.6 4.5 4.5 5v13c3.1-.5 5.7 0 7.5 1.5 1.8-1.5 4.4-2 7.5-1.5V5c-3.1-.5-5.7 0-7.5 1.5Z"/><path d="M12 6.5v13"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    arrow: '<svg class="apply-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+    check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3.2 8.4 3 3 6.6-6.8"/></svg>'
+  };
+
+  const MOTIFS = [
+    '<circle cx="68" cy="44" r="25" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="68" cy="44" r="13" fill="currentColor" opacity=".42"/><circle cx="68" cy="44" r="4" fill="currentColor"/>',
+    '<path d="M52 72V26M60 72V18M68 72V34M76 72V22M84 72V42" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>',
+    '<path d="M42 74 84 14M52 76 94 16M62 78 100 24" stroke="currentColor" stroke-width="1.4"/><circle cx="60" cy="30" r="5" fill="currentColor"/>',
+    '<path d="M40 64a26 26 0 0 1 52 0" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M52 64a14 14 0 0 1 28 0" fill="currentColor" opacity=".5"/>',
+    '<circle cx="48" cy="28" r="2.7" fill="currentColor"/><circle cx="60" cy="28" r="2.7" fill="currentColor"/><circle cx="72" cy="28" r="2.7" fill="currentColor"/><circle cx="84" cy="28" r="2.7" fill="currentColor"/><circle cx="48" cy="42" r="2.7" fill="currentColor"/><circle cx="60" cy="42" r="2.7" fill="currentColor"/><circle cx="72" cy="42" r="2.7" fill="currentColor"/><circle cx="84" cy="42" r="2.7" fill="currentColor"/><circle cx="48" cy="56" r="2.7" fill="currentColor"/><circle cx="60" cy="56" r="2.7" fill="currentColor"/><circle cx="72" cy="56" r="5" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="84" cy="56" r="2.7" fill="currentColor"/>',
+    '<path d="M34 36c10-18 18 8 30-4s16 2 26-6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M34 50c10-18 18 8 30-4s16 2 26-6" fill="none" stroke="currentColor" stroke-width="2" opacity=".6"/><path d="M34 64c10-18 18 8 30-4s16 2 26-6" fill="none" stroke="currentColor" stroke-width="2" opacity=".35"/>',
+    '<rect x="50" y="22" width="32" height="42" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="60" y="32" width="30" height="42" fill="currentColor" opacity=".35"/>',
+    '<circle cx="70" cy="40" r="12" fill="currentColor" opacity=".82"/><path d="M70 14v10M70 56v10M44 40h10M86 40h10M52 22l7 7M81 51l7 7M88 22l-7 7M59 51l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'
+  ];
+
+  const state = { theme: "papel", font: "merriweather", view: "reader" };
+  const themeGrid = document.getElementById("theme-grid");
+  const typeGrid = document.getElementById("type-grid");
+  const previewPanel = document.getElementById("preview-panel");
+  const previewViewport = document.getElementById("preview-viewport");
+  const pvInfo = document.getElementById("pv-info");
+  const toastEl = document.getElementById("toast");
+
+  /* ------------------------------------------------------------------ */
+  /* Utilidades                                                          */
+  /* ------------------------------------------------------------------ */
+  const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const fmt = (n) => n.toFixed(2);
+  const getTheme = (id = state.theme) => THEMES.find((t) => t.id === id);
+  const getFont = (id = state.font) => FONTS.find((f) => f.id === id);
+
+  function themeVars(t) {
+    return TOKEN_KEYS.map((key) => "--" + key + ":" + t.tokens[key]).join(";");
+  }
+
+  function channelToLinear(value) {
+    const v = value / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  function luminance(hex) {
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return 0.2126 * channelToLinear(r) + 0.7152 * channelToLinear(g) + 0.0722 * channelToLinear(b);
+  }
+
+  function contrast(a, b) {
+    const la = luminance(a);
+    const lb = luminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+
+  function rating(value) {
+    if (value >= 7) return "AAA";
+    if (value >= 4.5) return "AA";
+    if (value >= 3) return "AA grande";
+    return "Bajo";
+  }
+
+  function prepareData() {
+    THEMES.forEach((t, index) => {
+      t.index = index + 1;
+      const k = t.tokens;
+      t.r = {
+        fgBg: contrast(k.fg, k.bg),
+        fgPanel: contrast(k.fg, k.panel),
+        fgSel: contrast(k.fg, k.sel),
+        fgBar: contrast(k.fg, k.bar),
+        mutedBg: contrast(k.muted, k.bg),
+        mutedPanel: contrast(k.muted, k.panel),
+        mutedSel: contrast(k.muted, k.sel),
+        mutedBar: contrast(k.muted, k.bar),
+        accentBg: contrast(k.accent, k.bg),
+        accentPanel: contrast(k.accent, k.panel),
+        accentSel: contrast(k.accent, k.sel),
+        accentBar: contrast(k.accent, k.bar)
+      };
+      const checks = [
+        ["fg/bg", t.r.fgBg, 7], ["fg/panel", t.r.fgPanel, 7], ["fg/sel", t.r.fgSel, 7], ["fg/bar", t.r.fgBar, 7],
+        ["muted/bg", t.r.mutedBg, 4.5], ["muted/panel", t.r.mutedPanel, 4.5], ["muted/sel", t.r.mutedSel, 4.5], ["muted/bar", t.r.mutedBar, 4.5],
+        ["accent/bg", t.r.accentBg, 4.5], ["accent/panel", t.r.accentPanel, 4.5], ["accent/sel", t.r.accentSel, 4.5], ["accent/bar", t.r.accentBar, 4.5]
+      ];
+      checks.forEach(([label, value, min]) => {
+        if (value < min) console.warn("Contraste bajo en " + t.name + " · " + label + ": " + fmt(value) + " (< " + min + ")");
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: portadas                                                */
+  /* ------------------------------------------------------------------ */
+  function coverHTML(book) {
+    return '<span class="cover cover--' + book.cls + '">' +
+      '<svg class="cover-art" viewBox="0 0 100 84" aria-hidden="true" focusable="false">' + MOTIFS[book.motif % MOTIFS.length] + '</svg>' +
+      '<span class="cover-kicker">' + esc(book.kicker) + '</span>' +
+      '<span class="cover-title">' + esc(book.title) + '</span>' +
+      '<span class="cover-author">' + esc(book.author) + '</span>' +
+      '<span class="cover-progress" style="width:' + book.progress + '%"></span>' +
+      '</span>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: pantallas grandes (1024 × 600)                          */
+  /* ------------------------------------------------------------------ */
+  function bigReaderScreen(t, f) {
+    return '<div class="screen reader-screen" style="' + themeVars(t) + ';--reading-font:' + f.stack + ';">' +
+      '<div class="r-topbar">' +
+        '<span class="r-book">' + ICONS.book + 'La memoria de las páginas</span>' +
+        '<span class="r-chapter">Capítulo 3 · Lo que queda al leer</span>' +
+      '</div>' +
+      '<div class="r-page">' +
+        '<p class="r-kicker">Capítulo 3</p>' +
+        '<p class="r-title">Lo que queda al leer</p>' +
+        '<p>Hay libros que se leen rápido y libros que se quedan. Al cerrar la última página no recordamos cada frase, sino una atmósfera: <strong>una luz, una voz, la paciencia de un personaje</strong>. Leer despacio es una forma de hospitalidad. La tipografía, el silencio y la distancia entre las líneas también dicen algo; cuando están bien elegidos, desaparecen y dejan que la historia ocupe todo el silencio.</p>' +
+        '<blockquote>«Volver a una página es, de algún modo, volver a casa.»</blockquote>' +
+        '<p>Con el tiempo aprendemos que la velocidad no es lo contrario de la atención. Podemos leer muchas páginas y, aun así, no haber escuchado ninguna. La lectura profunda pide otra cosa: menos ruido, una luz amable y un cuerpo de texto que no canse la vista.</p>' +
+        '<p class="r-sub">Tres cosas que quedan</p>' +
+        '<ul>' +
+          '<li>Una voz que reconocemos como propia.</li>' +
+          '<li>Una pregunta que nos acompaña después.</li>' +
+          '<li>Las ganas de volver a empezar.</li>' +
+        '</ul>' +
+        '<p class="r-last">Ningún libro se termina del todo: <em>siempre queda una página abierta</em>.</p>' +
+      '</div>' +
+      '<div class="r-footer">' +
+        '<span class="r-foot-title">La memoria de las páginas</span>' +
+        '<span class="r-foot-help">← → Pasar página   ·   T Tema   ·   Esc Biblioteca</span>' +
+        '<span class="r-foot-page"><strong>14</strong> / 236</span>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function bigLibraryScreen(t) {
+    const books = BOOKS.map((book, index) =>
+      '<div class="lib-book' + (index === 0 ? ' is-selected' : '') + '">' +
+        '<span class="sel-bg"></span>' +
+        coverHTML(book) +
+        '<span class="lib-name">' + esc(book.title) + '</span>' +
+        '<span class="lib-author">' + esc(book.author) + '</span>' +
+      '</div>'
+    ).join("");
+    return '<div class="screen lib-screen" style="' + themeVars(t) + ';">' +
+      '<div class="lib-title">Biblioteca</div>' +
+      '<div class="lib-underline"></div>' +
+      '<div class="lib-count">24 libros</div>' +
+      '<div class="lib-rule lib-rule--top"></div>' +
+      '<div class="lib-search">' + ICONS.search + '<span>Buscar por título o autor…</span><span class="keycap">/</span></div>' +
+      '<div class="lib-grid">' + books + '</div>' +
+      '<div class="lib-rule lib-rule--bottom"></div>' +
+      '<div class="lib-hints">←→↑↓ Mover   Enter Leer   / Buscar   S Sincronizar   T Tema   [ ] Brillo   Q Apagar</div>' +
+    '</div>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: miniaturas (solo contenido phrasing para <button>)      */
+  /* ------------------------------------------------------------------ */
+  function miniReaderScreen(t) {
+    return '<span class="screen mini-screen mini-reader" style="' + themeVars(t) + ';">' +
+      '<span class="mr-topbar">' +
+        '<span class="mr-book">' + ICONS.book + 'La memoria de las páginas</span>' +
+        '<span class="mr-chapter">Capítulo 3</span>' +
+      '</span>' +
+      '<span class="mr-page">' +
+        '<span class="mr-kicker">Capítulo 3</span>' +
+        '<span class="mr-title">Lo que queda al leer</span>' +
+        '<span class="mr-p">Hay libros que se leen rápido y libros que se quedan. Al cerrar la última página no recordamos cada frase, sino una atmósfera: <strong>una luz, una voz, la paciencia de un personaje</strong>.</span>' +
+        '<span class="mr-quote">«Volver a una página es, de algún modo, volver a casa.»</span>' +
+        '<span class="mr-p">Cuando está bien elegida, <em>desaparece</em>.</span>' +
+      '</span>' +
+      '<span class="mr-footer"><span>La memoria de las páginas</span><span>14 / 236</span></span>' +
+    '</span>';
+  }
+
+  function miniLibraryScreen(t) {
+    const covers = BOOKS.map((book, index) =>
+      '<span class="ml-book' + (index === 0 ? ' is-selected' : '') + '">' +
+        '<span class="ml-sel"></span>' + coverHTML(book) +
+      '</span>'
+    ).join("");
+    return '<span class="screen mini-screen mini-library" style="' + themeVars(t) + ';">' +
+      '<span class="ml-head"><span class="ml-title">Biblioteca</span><span class="ml-count">24 libros</span></span>' +
+      '<span class="ml-underline"></span>' +
+      '<span class="ml-rule"></span>' +
+      '<span class="ml-search">' + ICONS.search + '<span class="ml-q">Buscar por título o autor…</span><span class="ml-key">/</span></span>' +
+      '<span class="ml-grid">' + covers + '</span>' +
+      '<span class="ml-foot">←→↑↓ Mover · Enter Leer · / Buscar · S Sincronizar · T Tema</span>' +
+    '</span>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: tipografías                                             */
+  /* ------------------------------------------------------------------ */
+  function typeCardHTML(f) {
+    const roles = [["Regular", f.files.regular], ["Bold", f.files.bold], ["Itálica", f.files.italic], ["Bold itálica", f.files.bolditalic]];
+    return '<article class="type-card" data-type-card="' + f.id + '">' +
+      '<header class="type-head">' +
+        '<div class="type-id">' +
+          '<span class="type-letter" style="font-family:' + f.stack + ';" aria-hidden="true">Aa</span>' +
+          '<div><h3 class="type-name" style="font-family:' + f.stack + ';">' + esc(f.name) + '</h3><p class="type-kind">' + esc(f.kind) + '</p></div>' +
+        '</div>' +
+        (f.base ? '<span class="type-tag">Actual</span>' : '') +
+      '</header>' +
+      '<p class="type-desc">' + esc(f.desc) + '</p>' +
+      '<figure class="type-sample" aria-label="Muestra de lectura con ' + esc(f.name) + '">' +
+        '<div class="sample-page" style="font-family:' + f.stack + ';">' +
+          '<p class="sample-kicker">Capítulo 3</p>' +
+          '<p class="sample-title">Lo que queda al leer</p>' +
+          '<p class="sample-p">' + SAMPLE_PARAGRAPH + '</p>' +
+          '<blockquote class="sample-quote">«Leer es mirar lo que ya estaba ahí, con otros ojos.»</blockquote>' +
+        '</div>' +
+      '</figure>' +
+      '<div class="type-meta">' +
+        '<div class="pkg-row"><span class="meta-label">Paquete Alpine</span><span class="pkg-chip"><code>' + esc(f.pkg) + '</code></span></div>' +
+        '<dl class="file-list">' + roles.map(([role, file]) => '<div><dt>' + role + '</dt><dd><code>' + esc(file) + '</code></dd></div>').join("") + '</dl>' +
+        '<button type="button" class="type-apply" data-apply-font="' + f.id + '" aria-pressed="false">' +
+          '<span class="apply-check" aria-hidden="true">✓</span><span class="apply-text">Probar ' + esc(f.name) + ' en la vista previa</span>' + ICONS.arrow +
+        '</button>' +
+      '</div>' +
+    '</article>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: tarjetas de theme                                       */
+  /* ------------------------------------------------------------------ */
+  function themeCardHTML(t, f) {
+    const rt = t.r;
+    const active = t.id === state.theme;
+    const aria = "Aplicar theme " + t.name + (t.base ? " (base actual)" : "") +
+      ". Contraste texto sobre fondo " + fmt(rt.fgBg) + " a 1; acento sobre fondo " + fmt(rt.accentBg) + " a 1.";
+    return '<button type="button" class="theme-card' + (active ? ' is-active' : '') + '" data-theme-id="' + t.id + '" aria-pressed="' + active + '" aria-label="' + esc(aria) + '" style="' + themeVars(t) + '">' +
+      '<span class="tc-check" aria-hidden="true">' + ICONS.check + '</span>' +
+      '<span class="tc-head">' +
+        '<span class="tc-name">' + esc(t.name) + (t.base ? '<span class="tc-tag">Base</span>' : '') + '</span>' +
+        '<span class="tc-ratio" title="Contraste texto/fondo WCAG: ' + fmt(rt.fgBg) + ':1 (' + rating(rt.fgBg) + ')">' + fmt(rt.fgBg) + ':1</span>' +
+      '</span>' +
+      '<span class="tc-minis">' +
+        '<span class="mini-wrap">' +
+          '<span class="mini-label"><span>Lector</span><span class="mini-font" data-mini-font>' + esc(f.short) + '</span></span>' +
+          '<span class="screen-viewport mini-viewport">' + miniReaderScreen(t) + '</span>' +
+        '</span>' +
+        '<span class="mini-wrap">' +
+          '<span class="mini-label"><span>Biblioteca</span></span>' +
+          '<span class="screen-viewport mini-viewport">' + miniLibraryScreen(t) + '</span>' +
+        '</span>' +
+      '</span>' +
+      '<span class="tc-foot">' +
+        '<span class="tc-swatches" aria-hidden="true">' + TOKEN_KEYS.map((key) => '<span class="sw" style="background:' + t.tokens[key] + '" title="' + key + ' ' + t.tokens[key] + '"></span>').join("") + '</span>' +
+        '<span class="tc-accent" title="Contraste acento/fondo WCAG: ' + fmt(rt.accentBg) + ':1 (' + rating(rt.accentBg) + ')">Acento ' + fmt(rt.accentBg) + ':1</span>' +
+      '</span>' +
+    '</button>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Plantillas: resumen para implementar                                */
+  /* ------------------------------------------------------------------ */
+  function themeTokenText(t) {
+    return "/* " + pad2(t.index) + " · " + t.name + (t.base ? " (base actual)" : "") + " */\n" +
+      TOKEN_KEYS.map((key) => key + "=" + t.tokens[key]).join("\n");
+  }
+
+  function summaryThemeHTML(t) {
+    const rt = t.r;
+    return '<article class="token-card">' +
+      '<div class="token-head">' +
+        '<div class="token-title"><span class="token-num">' + pad2(t.index) + '</span><h4>' + esc(t.name) + '</h4><span class="token-tag">' + (t.base ? "Base actual" : "Nuevo") + '</span></div>' +
+        '<button type="button" class="copy-btn" data-copy="' + esc(themeTokenText(t)) + '" data-copy-name="tokens de ' + esc(t.name) + '" aria-label="Copiar tokens de ' + esc(t.name) + '">' + ICONS.copy + '<span class="copy-label">Copiar</span></button>' +
+      '</div>' +
+      '<dl class="token-grid">' + TOKEN_KEYS.map((key) =>
+        '<div><dt>' + key + '</dt><dd><span class="tok-dot" style="background:' + t.tokens[key] + '"></span><code>' + t.tokens[key] + '</code></dd></div>'
+      ).join("") + '</dl>' +
+      '<div class="token-foot">' +
+        '<span class="metric" title="Contraste texto/fondo (WCAG 2.1): ' + fmt(rt.fgBg) + ':1">Texto ' + fmt(rt.fgBg) + ':1 <b>' + rating(rt.fgBg) + '</b></span>' +
+        '<span class="metric" title="Contraste acento/fondo (WCAG 2.1): ' + fmt(rt.accentBg) + ':1">Acento ' + fmt(rt.accentBg) + ':1 <b>' + rating(rt.accentBg) + '</b></span>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function fontImplText(f) {
+    return f.name + " — " + f.pkg + "\n" +
+      'font-family: "' + f.family + '";\n' +
+      "Regular: " + f.dir + "/" + f.files.regular + "\n" +
+      "Bold: " + f.dir + "/" + f.files.bold + "\n" +
+      "Italic: " + f.dir + "/" + f.files.italic + "\n" +
+      "Bold Italic: " + f.dir + "/" + f.files.bolditalic;
+  }
+
+  function fontImplHTML(f) {
+    const roles = [["Regular", f.files.regular], ["Bold", f.files.bold], ["Italic", f.files.italic], ["Bold Italic", f.files.bolditalic]];
+    return '<article class="impl-font">' +
+      '<div class="impl-font-head">' +
+        '<div><span class="over">Tipografía ' + pad2(FONTS.indexOf(f) + 1) + '</span><h4>' + esc(f.name) + '</h4></div>' +
+        '<button type="button" class="copy-btn" data-copy="' + esc(fontImplText(f)) + '" data-copy-name="rutas de ' + esc(f.name) + '" aria-label="Copiar paquete y rutas de ' + esc(f.name) + '">' + ICONS.copy + '<span class="copy-label">Copiar</span></button>' +
+      '</div>' +
+      '<div class="impl-pkg"><span>Paquete Alpine</span><code>' + esc(f.pkg) + ' · ' + esc(f.pkgVer) + '</code></div>' +
+      '<div class="impl-pkg"><span>font-family</span><code>"' + esc(f.family) + '"</code></div>' +
+      '<dl class="impl-paths">' + roles.map(([role, file]) =>
+        '<div><dt>' + role + '</dt><dd><code>' + esc(f.dir + "/" + file) + '</code></dd></div>'
+      ).join("") + '</dl>' +
+    '</article>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Render                                                              */
+  /* ------------------------------------------------------------------ */
+  function renderSummary() {
+    document.getElementById("impl-themes").innerHTML = THEMES.map(summaryThemeHTML).join("");
+    document.getElementById("impl-fonts").innerHTML = FONTS.map(fontImplHTML).join("");
+  }
+
+  function renderPreviewInfo() {
+    const t = getTheme();
+    const f = getFont();
+    const rt = t.r;
+    const tokens = themeTokenText(t);
+    pvInfo.innerHTML =
+      '<div class="pv-top">' +
+        '<div class="pv-name-row">' +
+          '<span class="pv-index">Theme ' + pad2(t.index) + ' / ' + THEMES.length + ' · ' + (t.base ? "base actual" : "nuevo") + '</span>' +
+          '<h3 class="pv-name">' + esc(t.name) + '</h3>' +
+          '<span class="pv-font">con ' + esc(f.name) + '</span>' +
+        '</div>' +
+        '<div class="pv-metrics">' +
+          '<span class="metric" title="Contraste texto/fondo (WCAG 2.1): ' + fmt(rt.fgBg) + ':1. También ' + fmt(rt.fgPanel) + ':1 sobre panel.">Texto ' + fmt(rt.fgBg) + ':1 <b>' + rating(rt.fgBg) + '</b></span>' +
+          '<span class="metric" title="Contraste acento/fondo: ' + fmt(rt.accentBg) + ':1. Sobre panel: ' + fmt(rt.accentPanel) + ':1.">Acento ' + fmt(rt.accentBg) + ':1 <b>' + rating(rt.accentBg) + '</b></span>' +
+        '</div>' +
+      '</div>' +
+      '<p class="pv-desc">' + esc(t.desc) + '</p>' +
+      '<div class="palette" role="group" aria-label="Paleta hex del theme ' + esc(t.name) + '">' +
+        TOKEN_KEYS.map((key) =>
+          '<button type="button" class="palette-chip" data-copy="' + t.tokens[key] + '" data-copy-name="' + key + ' ' + t.tokens[key] + '" aria-label="Copiar ' + TOKEN_NAMES[key] + ' (' + key + ') ' + t.tokens[key] + '" title="Copiar ' + t.tokens[key] + '">' +
+            '<span class="pc-dot" style="background:' + t.tokens[key] + '"></span>' +
+            '<span class="pc-text"><span class="pc-label">' + key + '</span><span class="pc-hex">' + t.tokens[key] + '</span></span>' +
+          '</button>'
+        ).join("") +
+      '</div>' +
+      '<div class="pv-foot">' +
+        '<p class="pv-hint">Clic en un color para copiar su hex.</p>' +
+        '<button type="button" class="copy-btn copy-btn--small" data-copy="' + esc(tokens) + '" data-copy-name="tokens de ' + esc(t.name) + '" aria-label="Copiar tokens de ' + esc(t.name) + '">' + ICONS.copy + '<span class="copy-label">Copiar tokens</span></button>' +
+      '</div>';
+  }
+
+  function renderPreview() {
+    const t = getTheme();
+    const f = getFont();
+    previewViewport.innerHTML = state.view === "reader" ? bigReaderScreen(t, f) : bigLibraryScreen(t);
+    previewViewport.setAttribute("aria-label", state.view === "reader"
+      ? "Vista previa del lector con theme " + t.name + " y tipografía " + f.name + ", página 14 de 236"
+      : "Vista previa de la biblioteca con theme " + t.name + ", 24 libros y el primero seleccionado");
+    renderPreviewInfo();
+    syncControls();
+    fitViewport(previewViewport);
+  }
+
+  function syncControls() {
+    const f = getFont();
+    document.querySelectorAll("[data-view]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.view === state.view));
+    });
+    document.querySelectorAll("[data-font-choice]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.fontChoice === state.font));
+    });
+    document.querySelectorAll(".theme-card").forEach((card) => {
+      const on = card.dataset.themeId === state.theme;
+      card.classList.toggle("is-active", on);
+      card.setAttribute("aria-pressed", String(on));
+    });
+    document.querySelectorAll("[data-apply-font]").forEach((btn) => {
+      const font = getFont(btn.dataset.applyFont);
+      const on = btn.dataset.applyFont === state.font;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+      const text = btn.querySelector(".apply-text");
+      if (text) text.textContent = on ? font.name + " en la vista previa" : "Probar " + font.name + " en la vista previa";
+      const card = btn.closest(".type-card");
+      if (card) card.classList.toggle("is-active", on);
+    });
+    document.querySelectorAll("[data-mini-font]").forEach((el) => { el.textContent = f.short; });
+    themeGrid.style.setProperty("--reading-font", f.stack);
+  }
+
+  function fitViewport(vp) {
+    if (!vp) return;
+    const w = vp.clientWidth;
+    const screen = vp.firstElementChild;
+    if (w > 0 && screen && screen.classList && screen.classList.contains("screen")) {
+      screen.style.setProperty("--screen-scale", (w / 1024).toFixed(5));
+    }
+  }
+
+  let resizeObserver = null;
+  function observeViewports(root = document) {
+    root.querySelectorAll(".screen-viewport").forEach((vp) => {
+      fitViewport(vp);
+      if (resizeObserver && !vp._observedByPicker) {
+        vp._observedByPicker = true;
+        resizeObserver.observe(vp);
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Acciones                                                            */
+  /* ------------------------------------------------------------------ */
+  let toastTimer = 0;
+  function announce(message) {
+    toastEl.textContent = message;
+    toastEl.classList.add("is-visible");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove("is-visible"), 2200);
+  }
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function flashPanel() {
+    if (!previewPanel || prefersReducedMotion()) return;
+    previewPanel.classList.remove("is-flash");
+    void previewPanel.offsetWidth;
+    previewPanel.classList.add("is-flash");
+    window.setTimeout(() => previewPanel.classList.remove("is-flash"), 1100);
+  }
+
+  function revealPreview(force) {
+    const stacked = window.matchMedia && window.matchMedia("(max-width: 1160px)").matches;
+    if (force || stacked) {
+      previewPanel.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    }
+    flashPanel();
+  }
+
+  function setTheme(id, options = {}) {
+    const t = getTheme(id);
+    if (!t) return;
+    const changed = state.theme !== id;
+    state.theme = id;
+    renderPreview();
+    if (options.reveal) revealPreview(false);
+    if (options.announce !== false) {
+      announce(changed ? "Theme aplicado: " + t.name : "Theme " + t.name + " ya está en la vista previa");
+    }
+  }
+
+  function setFont(id, options = {}) {
+    const f = getFont(id);
+    if (!f) return;
+    const changed = state.font !== id;
+    state.font = id;
+    renderPreview();
+    if (options.reveal) revealPreview(true);
+    if (options.announce !== false) {
+      announce(changed ? "Tipografía aplicada: " + f.name : "Tipografía " + f.name + " ya está en la vista previa");
+    }
+  }
+
+  function setView(view, options = {}) {
+    if (view !== "reader" && view !== "library") return;
+    const changed = state.view !== view;
+    state.view = view;
+    renderPreview();
+    if (options.announce !== false) {
+      announce(view === "library" ? "Vista: Biblioteca" : "Vista: Lector");
+    }
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (err) {
+        /* file:// o permisos: probamos el fallback */
+      }
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      area.style.left = "-1000px";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function handleCopy(btn) {
+    const text = btn.getAttribute("data-copy") || "";
+    const name = btn.getAttribute("data-copy-name") || "al portapapeles";
+    copyToClipboard(text).then((ok) => {
+      if (!ok) {
+        announce("No se pudo copiar automáticamente. Seleccioná el texto y copialo a mano.");
+        return;
+      }
+      announce("Copiado: " + name);
+      btn.classList.add("is-copied");
+      const label = btn.querySelector(".copy-label");
+      if (label) {
+        if (!label.dataset.original) label.dataset.original = label.textContent;
+        label.textContent = "Copiado ✓";
+      }
+      window.clearTimeout(btn._copyTimer);
+      btn._copyTimer = window.setTimeout(() => {
+        btn.classList.remove("is-copied");
+        if (label) label.textContent = label.dataset.original || "Copiar";
+      }, 1600);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Eventos e inicio                                                    */
+  /* ------------------------------------------------------------------ */
+  function bindEvents() {
+    document.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+
+      const copyBtn = target.closest("[data-copy]");
+      if (copyBtn) {
+        handleCopy(copyBtn);
+        return;
+      }
+
+      const applyBtn = target.closest("[data-apply-font]");
+      if (applyBtn) {
+        setFont(applyBtn.dataset.applyFont, { reveal: true });
+        return;
+      }
+
+      const card = target.closest(".theme-card");
+      if (card) {
+        setTheme(card.dataset.themeId, { reveal: true });
+        return;
+      }
+
+      const viewBtn = target.closest("[data-view]");
+      if (viewBtn) {
+        setView(viewBtn.dataset.view);
+        return;
+      }
+
+      const fontBtn = target.closest("[data-font-choice]");
+      if (fontBtn) {
+        setFont(fontBtn.dataset.fontChoice);
+      }
+    });
+
+    if ("ResizeObserver" in window) {
+      resizeObserver = new ResizeObserver((entries) => {
+        entries.forEach((entry) => fitViewport(entry.target));
+      });
+    }
+    window.addEventListener("resize", () => {
+      document.querySelectorAll(".screen-viewport").forEach(fitViewport);
+    });
+  }
+
+  function init() {
+    prepareData();
+    typeGrid.innerHTML = FONTS.map(typeCardHTML).join("");
+    themeGrid.style.setProperty("--reading-font", getFont().stack);
+    themeGrid.innerHTML = THEMES.map((t) => themeCardHTML(t, getFont())).join("");
+    renderSummary();
+    bindEvents();
+    observeViewports(document);
+    renderPreview();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        document.querySelectorAll(".screen-viewport").forEach(fitViewport);
+      }).catch(() => {});
+    }
+    /* Pequeña API de inspección para verificar el selector desde consola. */
+    window.__ereaderDebug = {
+      state,
+      themes: THEMES,
+      fonts: FONTS,
+      contrast,
+      setTheme,
+      setFont,
+      setView,
+      fitViewport
+    };
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+#!/bin/sh
+# Política de disco de datos:
+#   on  -> con enchufe: disco siempre activo (sin spindown, APM máximo)
+#   off -> con batería: APM agresivo y spindown tras 60s de inactividad
+# Solo se escriben state/covers en flush explícito (tapa, batería baja, apagado, sync).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+MODE=${1:-auto}
+
+data_dev() {
+  awk '$2 == "/data" { print $1; exit }' /proc/mounts
+}
+
+ac_online() {
+  for p in /sys/class/power_supply/*; do
+    [ -r "$p/type" ] || continue
+    type=$(cat "$p/type" 2>/dev/null)
+    base=${p##*/}
+    case "$type:$base" in
+      Mains:*|AC*:*|ADP*:*|ACAD*:*) ;;
+      *) continue ;;
+    esac
+    if [ "$(cat "$p/online" 2>/dev/null)" = "1" ]; then return 0; fi
+  done
+  return 1
+}
+
+[ "$MODE" = auto ] && { if ac_online; then MODE=on; else MODE=off; fi; }
+
+dev=$(data_dev)
+[ -n "$dev" ] || exit 0
+command -v hdparm >/dev/null 2>&1 || exit 0
+case "$MODE" in
+  on)
+    hdparm -B 254 -S 0 -W 1 "$dev" >/dev/null 2>&1 || true
+    ;;
+  off)
+    hdparm -B 1 -S 12 "$dev" >/dev/null 2>&1 || true
+    ;;
+  wake)
+    # escribe algo mínimo para despertar el disco sin cambiar la política
+    touch /data/state/.wake 2>/dev/null || true
+    ;;
+esac
+exit 0
