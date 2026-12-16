@@ -1952,23 +1952,23 @@ static void draw_modal(App *a) {
     }
 
     if (a->modal == MODAL_GOTO_PAGE) {
-        int w = 480, h = 214;
+        int w = 480, h = 190;
         int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
         fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
         draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
-        fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
-        draw_text(a, a->f_h2, "Ir a página", t->fg, x + 50, y + 22, w - 90, 0);
+        fill_round_rect(a->ren, x + 30, y + 26, 5, 30, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Ir a página", t->fg, x + 50, y + 20, w - 90, 0);
         char line[128];
         snprintf(line, sizeof line, "Número de página (1 – %d)", a->total);
-        draw_text(a, a->f_small, line, t->muted, x + 34, y + 72, w - 68, 0);
-        int bx = x + 34, by = y + 98, bw = w - 68, bh = 42;
-        fill_round_rect(a->ren, bx, by, bw, bh, 10, t->bg, 255);
-        draw_outline_round(a->ren, bx, by, bw, bh, 10, t->accent, 255);
+        draw_text(a, a->f_small, line, t->muted, x + 34, y + 68, w - 68, 0);
+        int bx = x + 34, by = y + 92, bw = w - 68, bh = 34;
+        fill_round_rect(a->ren, bx, by, bw, bh, 8, t->bg, 255);
+        draw_outline_round(a->ren, bx, by, bw, bh, 8, t->accent, 255);
         char shown[32];
         snprintf(shown, sizeof shown, "%s_", a->goto_buf);
-        draw_text(a, a->f_ui, shown, t->fg, bx + 14, by + 9, bw - 28, 0);
+        draw_text(a, a->f_ui, shown, t->fg, bx + 14, by + 5, bw - 28, 0);
         draw_text(a, a->f_small, "Enter Ir   Esc Cancelar",
-                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+                  t->accent, x + w / 2, y + h - 34, w - 60, 1);
         return;
     }
 
@@ -2031,23 +2031,23 @@ static void draw_library(App *a) {
     fill_round_rect(a->ren, 20, 74, 828, 1, 0, t->border, 255);
 
     /* buscador */
-    int sy = 86, sh = 38;
-    fill_round_rect(a->ren, 20, sy, 828, sh, 10, t->panel, 255);
+    int sy = 86, sh = 32;
+    fill_round_rect(a->ren, 20, sy, 828, sh, 8, t->panel, 255);
     if (a->search_active)
-        draw_outline_round(a->ren, 20, sy, 828, sh, 10, t->accent, 255);
+        draw_outline_round(a->ren, 20, sy, 828, sh, 8, t->accent, 255);
     else
-        draw_outline_round(a->ren, 20, sy, 828, sh, 10, t->border, 120);
+        draw_outline_round(a->ren, 20, sy, 828, sh, 8, t->border, 120);
     if (a->query[0]) {
         char qtext[300];
         snprintf(qtext, sizeof qtext, "%s%s", a->query, a->search_active ? "_" : "");
-        draw_text(a, a->f_ui, qtext, t->fg, 38, sy + 8, 740, 0);
+        draw_text(a, a->f_ui, qtext, t->fg, 38, sy + 4, 740, 0);
         if (!a->search_active)
-            draw_text(a, a->f_small, "Esc limpia", t->muted, 834, sy + 12, 150, 2);
+            draw_text(a, a->f_small, "Esc limpia", t->muted, 834, sy + 9, 150, 2);
     } else {
         draw_text(a, a->f_ui,
                   a->search_active ? "Escribí para buscar por título o autor…"
                                    : "Buscar por título o autor…   ( / )",
-                  t->muted, 38, sy + 8, 740, 0);
+                  t->muted, 38, sy + 4, 740, 0);
     }
 
     /* grilla 4 x 2 */
