@@ -22,8 +22,8 @@ pruebas de shell con BusyBox de Alpine, y preview/snapshot de la UI.
 
 Nota sobre notas: el lector de notas fue eliminado en el commit `9390b22`
 ("quitar notas"); el árbol actual no tiene código de notas ni autoguardado de
-notas. No se reintrodujo. El README conserva referencias antiguas a `N` /
-`/data/notes`.
+notas y no se reintrodujo. El README ya no menciona atajos ni rutas de notas
+(la referencia histórica quedó en [ARQUITECTURA.md](ARQUITECTURA.md)).
 
 ## Cuellos de botella encontrados
 

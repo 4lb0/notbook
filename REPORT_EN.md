@@ -11,9 +11,10 @@ SDL2_ttf, KMSDRM, OpenRC, SquashFS + tmpfs overlay, ext4 `/data`).
 > netbook timings. Real-hardware validation items are listed at the end.
 >
 > Note on notes: the notes feature was removed in commit `9390b22` ("quitar
-> notas"). The current code has no notes implementation or note autosave path;
-> it was not reintroduced. README still contains old notes references (`N`,
-> `/data/notes`).
+> notas"). The current code has no notes implementation or note autosave path,
+> and it was not reintroduced. README no longer documents notes shortcuts or
+> `/data/notes` (the historical reference is kept in
+> [ARQUITECTURA.md](ARQUITECTURA.md)).
 
 ## 1. Bottlenecks found
 

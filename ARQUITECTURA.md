@@ -1,0 +1,243 @@
+# Arquitectura de notbook
+
+notbook es un sistema operativo mínimo hecho a medida para la HP Mini 110-1000 (Atom N270, 2 GB de RAM, HDD mecánico, GPU Intel 945GM, pantalla 1024×600). No es una aplicación de escritorio sobre una distribución genérica: el kernel, el initramfs, el rootfs SquashFS, los servicios OpenRC, la política de energía, el instalador, la ISO de arranque y el lector forman un conjunto cerrado pensado para esa netbook.
+
+- **Base:** Alpine Linux `edge` para `x86` (`linux/386`), sin Xorg, sin Wayland, sin D-Bus, sin audio y sin swap.
+- **Interfaz:** SDL2 sobre KMSDRM con renderer OpenGL ES 2 (`opengles2`), MuPDF y SDL2_ttf.
+- **Sistema de archivos raíz:** SquashFS de solo lectura con overlayfs efímero en tmpfs (60 % de la RAM).
+- **Datos persistentes:** partición ext4 con label `notbook-data` montada en `/data` (`books/` y `state/`).
+- **Entrada:** únicamente teclado, sin mouse ni cursor; toda la interfaz está en español.
+- **Estado medido y pendientes:** ver [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
+
+## Visión general
+
+```text
+BIOS
+ └─ isolinux (live USB) o extlinux (disco interno)
+     └─ /boot/vmlinuz + /boot/initramfs
+         └─ initramfs/init
+             ├─ busca medio con /live/rootfs.squashfs (live_media=iso|hdd)
+             ├─ monta SquashFS en /ro (solo lectura)
+             ├─ monta tmpfs en /rw y overlayfs como raíz
+             └─ switch_root → /sbin/init (OpenRC)
+                 ├─ sysinit: devfs, dmesg, udev, udev-trigger, notbook-splash
+                 ├─ boot: modules, sysctl, hostname, bootmisc, seedrng, localmount
+                 ├─ default:
+                 │   ├─ notbook-data → /data + restauración de estado en /run/notbook
+                 │   ├─ notbook-evmon → tapa, botón de encendido, brillo
+                 │   └─ notbook-debug-net (solo ISO debug)
+                 └─ inittab:
+                     ├─ tty1 → notbook-start → bucle de /usr/local/bin/notbook
+                     └─ ttyS0 → consola serie de diagnóstico
+```
+
+| Capa | Componente | Responsabilidad | Ubicación |
+|---|---|---|---|
+| Arranque | `initramfs/init` | Encontrar el medio, montar SquashFS + overlay y cambiar de raíz | `initramfs/init` |
+| Bootloader | isolinux / extlinux | Menú live, instalar, logs; arranque BIOS/USB | `boot/isolinux.cfg`, `notbook-install` |
+| Sistema | OpenRC + scripts | Splash, montaje de datos, energía, WiFi, sync, importación USB | `overlay/`, `overlay-debug/` |
+| Aplicación | `notbook` | Biblioteca, lector EPUB, temas, WiFi, sincronización, energía | `src/main.c` |
+| Monitor hardware | `notbook-evmon` | Tapa, botón de encendido y teclas de brillo por evdev | `src/evmon.c` |
+| Precómputo | `seed` | Índice, portadas y cachés iniciales de layout/outline | `src/seed.c` |
+| Empaquetado | Docker + Makefile | Rootfs, initramfs, SquashFS, ISO híbrida, disco de datos | `scripts/`, `packages/rootfs.txt` |
+
+## Instalación y arranque
+
+### ISO live e initramfs
+
+La ISO es híbrida BIOS/USB (`isolinux` + MBR isohybrid). El menú de `boot/isolinux.cfg` expone:
+
+- **notbook (live USB):** arranque normal con `live_media=iso quiet splash loglevel=3 nowatchdog mitigations=off console=tty1`.
+- **Instalar notbook en el disco:** agrega `notbook.install=1`; `notbook-start` ejecuta `notbook-install` en lugar del lector.
+- **notbook (logs):** mismo live pero con `console=ttyS0,115200` para diagnóstico.
+
+El initramfs (`initramfs/init`) es mínimo y propio:
+
+1. Monta `proc`, `sysfs`, `devtmpfs` y un `tmpfs` en `/run`.
+2. Carga en un único `modprobe -q -a` sólo los módulos necesarios para block/USB/ISO/SquashFS/overlay (ata, scsi, usb-storage, squashfs, overlay, loop, isofs, ext4, etc.).
+3. Busca un dispositivo con `/live/rootfs.squashfs`. Si la cmdline trae `live_media=iso`, durante los primeros 5 s ignora los dispositivos no removibles (evita montar el HDD interno mientras aparece el USB); a los 5 s habilita el fallback a todos. Además compara `/live/media.id` con el valor pedido (`iso` en live, `hdd` en instalado).
+4. Monta el SquashFS en `/ro`, crea un tmpfs de hasta 60 % de RAM en `/rw` y arma overlayfs con `lowerdir=/ro`, `upperdir=/rw/upper`, `workdir=/rw/work`.
+5. Mueve los montajes a `/mnt/live/{media,ro,rw}`, mueve `dev/sys/proc` al nuevo root y ejecuta `switch_root` sobre `/sbin/init`.
+
+El rootfs es inmutable: los cambios de sistema viven en el overlay en RAM y se pierden al reiniciar. Sólo `/data` y lo que se vuelca explícitamente persiste.
+
+### Instalador en disco interno
+
+`notbook-install` se ejecuta desde el menú de arranque o con `/usr/local/bin/notbook-install [dispositivo]`:
+
+- Detecta el primer disco interno no removible ni USB de más de 1 GB y se niega a instalar sobre el mismo dispositivo del que arranca.
+- Pide confirmación escribiendo `s` o `S` (o acepta `notbook.install=force` en cmdline) y avisa que borra todo el disco.
+- Crea tabla DOS y dos particiones: 1 GB para sistema con label `notbook-boot` (ext4) y el resto con label `notbook-data` (ext4).
+- Instala `extlinux` en la partición de arranque con `/boot/vmlinuz`, `/boot/initramfs`, `/live/rootfs.squashfs`, `/live/media.id` (`hdd`) y un `extlinux.conf` con entradas `notbook` (consola tty1) y `debug` (consola serie). Escribe el MBR de syslinux.
+- Copia los EPUB incluidos (y el índice/portadas precomputados) a `/data/books` y `/data/state`, marca `.firstboot` para que la app muestre el alta de WiFi o sincronice si ya hay red guardada, preserva WiFi/ajustes del live y reinicia.
+
+El sistema instalado arranca con `live_media=hdd`; el initramfs encuentra el SquashFS en `/dev/sda1` y `/data` en `/dev/sda2`.
+
+### ISO de depuración / desarrollo
+
+`make iso-debug` (variable `DEBUG_SSH=1`) compila con `-DNOTBOOK_DEBUG_BUILD` y añade `overlay-debug/`:
+
+- `openssh-server` sólo con autenticación por clave pública (`PermitRootLogin prohibit-password`, sin password, `PerSourcePenalties no`).
+- La clave pública de la máquina de build se copia desde `~/.ssh/id_ed25519.pub` a `out/debug_authorized_keys` y termina en `/root/.ssh/authorized_keys`.
+- El servicio `notbook-debug-net` arranca `sshd` (puerto 22), levanta Ethernet por DHCP y, si no hay IP, reintenta WiFi con `/run/notbook/wifi.tsv`. Antecede las redes de `/etc/notbook/debug-wifi.tsv` generado desde el archivo local `localwifi` (línea 1 SSID, línea 2 contraseña; modo 600).
+- En ISO debug la WiFi nunca se apaga automáticamente y el splash Plymouth no se registra en `sysinit`.
+- La app se identifica como `notbook 0.4d`. La ISO de producción no incluye `overlay-debug`, `openssh-server` ni `localwifi`, y se identifica como `notbook 0.4`.
+
+`localwifi` está en `.gitignore` y nunca debe commitearse ni mostrarse en logs.
+
+## Sistema en ejecución
+
+### OpenRC e inittab
+
+`scripts/build-iso.sh` registra los servicios:
+
+- `sysinit`: `devfs`, `dmesg`, `udev`, `udev-trigger` y `notbook-splash` (producción).
+- `boot`: `modules`, `sysctl`, `hostname`, `bootmisc`, `seedrng`, `localmount`.
+- `default`: `notbook-data` y `notbook-evmon`; en debug también `notbook-debug-net`.
+- `shutdown`: `mount-ro`, `killprocs`, `savecache`.
+
+No se usa `udev-settle`; `notbook-splash` y `notbook-start` esperan acotadamente a `/dev/dri/card0` (hasta ~5 s) y la app espera `/run/notbook-ready` (hasta 60 s) antes de abrirse.
+
+`overlay/etc/inittab` lanza en `tty1` `/usr/local/bin/notbook-start` con respawn y una consola serie root sin login en `ttyS0` para diagnóstico. `notbook-start` cierra Plymouth si está activo, configura `SDL_VIDEODRIVER=kmsdrm`, `SDL_VIDEO_KMSDRM_DEVICE=/dev/dri/card0` y relanza el lector si sale, redirigiendo todo a `/var/log/notbook.log` (nunca a la consola serie, donde un pipe lleno podría bloquear la UI).
+
+### Lector (`src/main.c`)
+
+La app ocupa pantalla completa con lienzo lógico 1024×600 y `SDL_RenderSetLogicalSize`; SDL escala al modo real del panel. En la HP Mini el driver `i915` reportó un modo LVDS 1024×576, que SDL escala. El renderer se fuerza a `opengles2` porque KMSDRM sólo presenta a través de EGL/GLES (el renderer software no llega a pantalla y el renderer OpenGL de escritorio queda negro con Mesa/GBM).
+
+#### Modos y biblioteca
+
+- **Biblioteca:** grilla 4×2 de portadas 100×150, búsqueda por título/autor insensible a acentos (plegado UTF-8), orden por lectura reciente y luego alfabético. La barra lateral muestra estado de energía/WiFi, versión y build id, y atajos.
+- **Lector:** MuPDF maqueta el EPUB con CSS propio que fuerza Merriweather, color de texto y de fondo con `!important` y `line-height` configurable. El área de lectura es de 700×528 px a 1024×600. Ajustes persistidos: tema (0 Sepia por defecto, 1 Claro, 2 Noche, 3 Ámbar), tamaño de fuente 10–28 (18 por defecto) e interlineado 120–200 (175 por defecto).
+- **Sin notas:** el lector de notas se eliminó en `9390b22`; no hay UI, atajos ni `/data/notes`.
+
+#### Bucle de eventos y ahorro de CPU
+
+En KMSDRM, `SDL_WaitEventTimeout` de SDL2 no es bloqueante y cae en un bucle de espera de 1 ms (miles de wakeups por segundo). `src/main.c` mantiene `poll()` bloqueante sobre descriptores de `/dev/input/event*` que tengan teclas, con timeout según el modo (5 s en biblioteca para detectar USB, 30 s en lector para batería/red, 120 s para flush con AC), y luego drena eventos con `SDL_PollEvent`. Las señales se instalan sin `SA_RESTART` para cortar `poll()` de inmediato. En reposo la app queda en 0 jiffies de CPU en 10 s medidos en hardware.
+
+Sólo se redibuja cuando hay cambios (`need_redraw`), con temporizadores para OSD, batería, importación USB y flush.
+
+#### Motor EPUB, cachés y memoria
+
+- **Contexto MuPDF:** store acotado a 128 MB y como máximo 2 documentos abiertos en una LRU que conserva también el outline resuelto.
+- **Acelerador MuPDF:** `fz_open_accelerated_document`/`fz_save_accelerator` guarda el conteo de páginas por capítulo según layout, tema y `LAYOUT_VERSION`. Si el acelerador es válido, abrir el libro no vuelve a maquetar todos los capítulos.
+- **Outline:** se cachea a disco (`*.outline`) con la firma de layout y se carga sin recorrer el documento.
+- **Layout:** la firma incluye `font_size`, `line_height`, tema (cuando corresponde) y `LAYOUT_VERSION`; cambiarla invalida las cachés derivadas. `seed` precomputa acelerador y outline para los ajustes por defecto.
+- **Texturas de página:** se renderiza con MuPDF a BGRA de 4 bytes y se sube como textura `ARGB8888` (coincide en x86). Se mantienen página actual, vecina siguiente, anterior y una textura de repuesto reutilizable; el prefetch de la página vecina se difiere ~250 ms si cruza de capítulo. La barra lateral se cachea en un render target si el renderer lo soporta.
+- **Cachés de texto:** hasta 512 entradas para ancho de texto y texturas de texto, con reset al superar ~420 entradas.
+- **Precarga:** tras el primer frame se cargan las portadas embebidas en SquashFS y se pre-renderizan títulos/autores de la biblioteca.
+- **Lectura secuencial:** `posix_fadvise(WILLNEED)` sobre el EPUB (tope 64 MB), diferido a después del primer frame para no competir con el layout inicial.
+
+#### Orden de búsqueda de cachés y datos
+
+Las cachés derivadas se buscan en `/run/notbook/cache`, `/data/state/cache` y `/usr/share/notbook/cache`. Las portadas se buscan en `/run/notbook/covers`, `/data/state/covers` y `/usr/share/notbook/covers`.
+
+El índice (`index.tsv`) y las portadas pueden venir precomputados por `seed` en `/usr/share/notbook` (SquashFS). Si un EPUB de `/data/books` coincide en tamaño y mtime con su copia en `/mnt/live/ro/data/books`, la app lo lee directamente desde SquashFS (`src`) sin tocar el HDD, y el log de inicio informa `biblioteca: N libros (M desde squashfs)`.
+
+#### Persistencia y volcado atómico
+
+El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `brightness`, `last`, `wifi.tsv`, `sync_url`, `index.tsv`, `progress/<id>.json`, `covers/`, `cache/` y marcas en `.dirty/`.
+
+- Toda escritura usa archivo temporal + `rename` atómico.
+- Después de escribir un archivo en `/run/notbook`, se crea una marca atómica en `/run/notbook/.dirty/` (también con temporal oculto + `rename`; los nombres con `/` se codifican como `^`).
+- `notbook-flush` toma un `flock`, mueve las marcas a un directorio de proceso, copia sólo esos archivos a `/data/state` usando temporal `.nbtmp` + `mv` atómico y termina con `sync -f /data/state`. Si un archivo falla, devuelve la marca. Si no hay marcas, no toca `/data` ni despierta el HDD.
+- `notbook-data-mount` restaura al arrancar sólo archivos chicos de `/data/state` y `progress/*.json`, ignite cualquier `*.nbtmp`, y deja `covers/` y `cache/` para lectura bajo demanda.
+- La app vuelca cada 120 s si hay AC y cambios pendientes, y en suspensión, apagado, sincronización y salida. Los eventos de tapa, batería baja y apagado también pasan por `notbook-flush`.
+
+### Energía y HDD mecánico
+
+- `notbook-evmon` duerme en `poll()` sobre los evdev relevantes más un `inotify` de `/dev/input` (cero polling en reposo). Traduce tapa (`SW_LID`) a `notbook-power lid`, botón de encendido a `notbook-power poweroff`, y teclas de brillo a `notbook-brightness -10/+10`.
+- `notbook-power lid|suspend` intenta `notbook-flush`; si falla hace `sync`, y escribe `mem` en `/sys/power/state`. `poweroff` hace lo mismo y apaga.
+- La app consulta batería/AC cada 30 s. Con batería descargándose al ≤10 % suspende mostrando aviso y volcando estado. El modal de apagado (`Q`) permite `Enter`/`Y` apagar, `S` suspender, `Esc`/`N` cancelar.
+- `notbook-disk` se ejecuta en segundo plano desde la app según alimentación:
+  - Enchufado (`on`): `hdparm -B 254 -S 0 -W 1` (disco siempre activo, APM máximo).
+  - Batería (`off`): `hdparm -B 127 -S 12` (spindown a los 60 s, sin el nivel APM 1 demasiado agresivo).
+  - Despertar (`wake`): lectura aleatoria `O_DIRECT` de 4 KB (`dd iflag=direct`) sobre el disco completo, no sobre una partición cacheada ni con `hdparm --read-sector` (que podía servirse del caché interno del HDD). Validado en hardware: `standby → active/idle` sin escrituras.
+- `/etc/sysctl.conf` reduce writeback (`vm.dirty_writeback_centisecs=6000`, `vm.dirty_expire_centisecs=6000`) y baja `vm.swappiness=10`. `/data` se monta con `noatime,commit=60,init_itable=0`.
+
+### WiFi, red, sincronización y USB
+
+- **WiFi (`b43`/BCM4312):** firmware incluido en `firmware/b43`. Al arrancar, `notbook-wifi-off` mantiene la radio bloqueada por `rfkill` y el LED apagado sin descargar el módulo (descargarlo vuelve a encender el LED en la HP Mini). `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` se serializan con `/run/notbook-wifi.lock` y usan las marcas `wifi_keep`/`wifi_wanted` para evitar que el apagado de arranque corte una conexión iniciada por el usuario. En ISO debug la WiFi nunca se apaga.
+- **Selector WiFi (`W`):** `notbook-wifi scan` prende la radio y lista hasta 8 SSID por señal. Al elegir una red se pide contraseña visible con cursor (vacío = red abierta); Enter guarda hasta 16 redes en `/run/notbook/wifi.tsv` (`SSID<TAB>PSK`) y prueba la conexión con `wpa_supplicant` + `udhcpc`. Si falla, apaga la WiFi. El mismo modal permite **Borrar red guardada** (lista con scroll, Enter/Supr borra) y **Apagar WiFi** (explícito; limpia marcas y bloquea radio).
+- **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), prende WiFi temporalmente usando las redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; con batería apaga la WiFi al terminar salvo marca de permanencia, con AC o en debug mantiene red y servicios. Al cerrar el modal la app reindexa la biblioteca.
+- **Compartir en red:** `notbook-rsyncd` (módulo `/books` en `/data/books`, puerto 8730) y `notbook-smbd` (Samba, recurso `[books]` en `/data/books`, usuario `notbook`, SMB2, puerto 445) se levantan sólo cuando hay red activa.
+- **Importación USB:** una regla udev (`99-notbook-usb.rules`) y el sondeo cada 5 s en biblioteca llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
+
+## Build, empaquetado y versionado
+
+Todo el build principal corre en Docker `linux/386` (imagen `notbook-build-x86` desde `Dockerfile`), con `Makefile`:
+
+- `make iso`: construye `out/notbook-x86-YYYYMMDD.iso` (symlink `out/notbook-x86.iso`).
+- `make iso-debug`: construye la ISO debug con `DEBUG_SSH=1`.
+- `make data`: genera `out/data.img` ext4 con label `notbook-data` y los 23 EPUB (`DATA_SIZE=1G` por defecto).
+- `make all`: `iso` + `data`.
+- `make preview`: compila la app en `Dockerfile.dev` y genera capturas con SDL dummy/software en `out/preview/out/*.png` sin armar ISO ni QEMU.
+- `make run` / `make run-headless`: QEMU Atom N270, 2 GB RAM, VGA 1024×600, disco `data.img`, e1000. Con `SHOT`/`SHOT_AFTER` toma un `screendump` headless.
+- `make shell` / `make clean`.
+
+`scripts/build-iso.sh`:
+
+1. Instala los paquetes de `packages/rootfs.txt` y copia `overlay/` (más `overlay-debug/` si `DEBUG_SSH=1`).
+2. Copia libros a `/data/books` y firmware `b43` a `/lib/firmware`.
+3. Compila `notbook`, `evmon` y `seed` con `cc -O2` contra MuPDF/SDL2/SDL2_ttf; define `NOTBOOK_BUILD_ID="$(date -u +%y%m%d-%H%M)"` y, en debug, `NOTBOOK_DEBUG_BUILD`.
+4. Ejecuta `seed` o reutiliza la caché de build `/cache/seed` (clave por versión de layout, nombres/tamaños/mtimes de libros, hash de `seed.c` y fuentes): índice, portadas y caché de layout/outline.
+5. Genera el initramfs con `mkinitfs` usando `initramfs/init` y el set de features `base ata scsi usb cdrom ext4 squashfs overlay nvme mmc virtio live`.
+6. Limpia el rootfs y arma `rootfs.squashfs` con zstd nivel 12 y bloques de 256 KB.
+7. Arma la ISO híbrida con syslinux e `xorriso`.
+
+El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y en `/var/log/notbook.log` junto a la versión (`notbook 0.4` o `0.4d`), para distinguir exactamente qué ISO está corriendo.
+
+## Seguridad y alcance actual
+
+- La contraseña de root de producción está bloqueada (`passwd -l root`). La ISO de producción no incluye SSH; la ISO debug sí agrega SSH por clave pública y WiFi local, por lo que no debe distribuirse como producción.
+- `ttyS0` tiene una shell root de diagnóstico en `inittab`; requiere acceso físico/serie o QEMU. Si se quiere cerrar esa vía en una imagen de producción, debe comentarse esa línea.
+- El proyecto no declara licencia pública (no hay archivo `LICENSE`).
+- Fuera de alcance por ahora: RSS offline, compartir artículos, notas (removidas) y una suite automática de tests de hardware. El backlog está en [IDEAS.md](IDEAS.md) y las validaciones reales/pendientes en [PERFORMANCE.md](PERFORMANCE.md).
+
+## Atajos de teclado
+
+| Contexto | Teclas | Acción |
+|---|---|---|
+| Biblioteca | `←` `→` `↑` `↓` | Mover selección (grilla 4×2) |
+| Biblioteca | `PageUp` `PageDown` | Mover selección ±8 |
+| Biblioteca | `Home` `End` | Primera / última |
+| Biblioteca | `Enter` | Abrir libro seleccionado |
+| Biblioteca | `/` | Iniciar búsqueda por título/autor |
+| Biblioteca | `Esc` | Limpiar búsqueda activa |
+| Biblioteca | `S` | Sincronizar biblioteca |
+| Biblioteca | `W` | Selector WiFi / escaneo |
+| Biblioteca | `R` | Recargar biblioteca |
+| Biblioteca | `T` | Cambiar tema |
+| Biblioteca | `A` | Editar URL del servidor rsync |
+| Biblioteca | `[` `-` / `]` `=` `+` | Bajar / subir brillo 10 % |
+| Biblioteca | `Q` | Confirmar apagado |
+| Búsqueda activa | texto, `Backspace` | Escribir / borrar consulta |
+| Búsqueda activa | `Enter` | Abrir resultado seleccionado |
+| Búsqueda activa | flechas, `PageUp` `PageDown`, `Home` `End` | Navegar resultados |
+| Búsqueda activa | `Esc` | Salir y limpiar búsqueda |
+| Lector | `→` `↓` `Espacio` `PageDown` `Enter` | Página siguiente |
+| Lector | `←` `↑` `Backspace` `PageUp` | Página anterior |
+| Lector | `Esc` | Volver a la biblioteca |
+| Lector | `-` / `+` `=` | Achicar / agrandar fuente |
+| Lector | `L` | Ciclar interlineado |
+| Lector | `T` | Cambiar tema |
+| Lector | `G` | Ir a página |
+| Lector | `C` | Lista de capítulos |
+| Lector | `W` | Selector WiFi / escaneo |
+| Lector | `[` / `]` | Bajar / subir brillo 10 % |
+| Lector | `Q` | Confirmar apagado |
+| Lista WiFi | `↑` `↓`, `Enter`, `Esc` | Elegir red / opción, aceptar, cerrar |
+| Contraseña WiFi | texto visible, `Backspace`, `Enter`, `Esc` | Escribir, borrar, guardar y conectar, cancelar |
+| Redes guardadas | `↑` `↓` `PageUp` `PageDown`, `Enter` `Supr`, `Esc` | Elegir, borrar red, volver |
+| Capítulos | `↑` `↓` `PageUp` `PageDown`, `Enter`, `Esc` | Elegir, ir al capítulo, cerrar |
+| Ir a página | dígitos (máx. 6), `Backspace`, `Enter`, `Esc` | Escribir, borrar, ir, cancelar |
+| URL de sync | texto, `Backspace`, `Enter`, `Esc` | Escribir, borrar, guardar, cancelar |
+| Aviso | `Enter` `Esc` `Espacio` | Cerrar |
+| Confirmar apagado | `Enter` `Y` / `S` / `Esc` `N` | Apagar / suspender / cancelar |
+
+## Documentación relacionada
+
+- [README.md](README.md): presentación, requisitos, build y uso rápido.
+- [PERFORMANCE.md](PERFORMANCE.md): auditoría de rendimiento, decisiones de HDD y resultados de validación en hardware real.
+- [REPORT_EN.md](REPORT_EN.md): informe equivalente en inglés.
+- [AGENTS.md](AGENTS.md): reglas y contexto para agentes que trabajen en el repositorio.
+- [IDEAS.md](IDEAS.md): backlog.
