@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Red + SSH solo para ISO de depuración/desarrollo"
+
+depend() {
+  need localmount
+  after notbook-data
+}
+
+start() {
+  ebegin "Iniciando red SSH de depuración"
+  ( /usr/local/bin/notbook-debug-net ) </dev/null >/var/log/notbook-debug-net.log 2>&1 &
+  eend 0
+}

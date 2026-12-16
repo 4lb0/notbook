@@ -523,3 +523,195 @@ Notas:
   necesidad con los libros de prueba.
 - Sigue sin haber notas en el código actual (eliminadas en `9390b22`); no se
   reintrodujeron.
+
+---
+
+# Iteración 3 — validación pendiente de hardware, WiFi y endurecimiento
+
+## Estado de validación en HP Mini real
+
+**No se pudo ejecutar validación en la HP Mini real desde este entorno.** No
+hay dispositivo USB/serial conectado a esta Mac ni servicio de red/SSH
+alcanzable en la subred local (la HP Mini no corre sshd y su WiFi está apagada
+por defecto). Por lo tanto, en esta iteración:
+
+- **Validado en QEMU (TCG, KMSDRM/opengles2/llvmpipe, 1024×600):** arranque sin
+  `udev-settle`, `evmon` activo, `video=KMSDRM renderer=opengles2`, biblioteca
+  con 23 libros (23 desde SquashFS), stat coincidente entre
+  `/mnt/live/ro/data/books` y `/data/books` (ej. AI Engineering 29.959.016 bytes,
+  mismo mtime), `/data` montado `rw,noatime,commit=60,init_itable=0`, SSH de
+  depuración por Ethernet DHCP (`10.0.2.15`) y clave pública.
+- **Validado en Docker `linux/386` + SDL dummy/software:** compilación,
+  previews de todos los estados, borrado de red guardada + marcador `.dirty`,
+  flush atómico/mismo segundo/sin cambios/recuperación, y benchmarks de app
+  (sin regresiones: abrir AI Engineering ~138 ms, frame tibio biblioteca
+  ~6,7 ms, frame de grilla ~7 ms).
+- **NO validado en HP Mini real:** tiempos de arranque reales, spindown/APM del
+  HDD, efecto real de `fadvise(WILLNEED)`, wakeups de ext4/servicios en reposo,
+  render i915 vs llvmpipe, WiFi b43 real (el fix se validó por revisión de
+  código/pruebas unitarias y QEMU sin hardware WiFi), tapa/suspensión/batería,
+  instalación destructiva en HDD.
+
+Para habilitar la validación real se agregó la ISO de depuración
+`out/notbook-x86-debug.iso` (`make iso-debug`), que **no forma parte de la ISO
+de producción**: incluye `openssh-server`, red automática (Ethernet DHCP y
+fallback a redes WiFi guardadas) y `sshd` root con la clave pública de esta Mac
+(`~/.ssh/id_ed25519.pub`). El uso previsto es bootearla en la HP Mini, obtener
+su IP (visible en la barra lateral o en `/var/log/notbook-debug-net.log`) y
+entrar por `ssh root@<ip>` para correr las pruebas de hardware pendientes.
+
+## Problema reportado: WiFi dejó de conectar
+
+### Causa raíz encontrada (regresión de la iteración 1/2)
+
+Al pasar `notbook-wifi-off` a segundo plano al arrancar, podía correr
+**concurrentemente** con una acción de la app o del usuario:
+
+- El primer arranque tras instalar (o sin libros) dispara `wifi_scan_and_show`
+  o `trigger_sync()` inmediatamente; la tecla `W` temprana hace lo mismo.
+- `notbook-wifi-off` hacía `rm -f /run/notbook/wifi_keep`, esperaba/desbloqueaba
+  b43 y luego ejecutaba `rfkill block wifi/all`, mientras `notbook-wifi scan` o
+  `notbook-sync` estaban levantando la radio/asociando.
+- Resultado: la radio quedaba bloqueada a mitad/final de la conexión y
+  `wifi_keep` se borraba; la conexión fallaba aunque la red y contraseña
+  estuvieran bien.
+
+### Arreglo implementado
+
+- **Lock común** `/run/notbook-wifi.lock` (`flock`) entre `notbook-wifi`,
+  `notbook-sync` y `notbook-wifi-off`.
+- **Marca `/run/notbook/wifi_wanted`** creada por `notbook-wifi scan/connect` y
+  `notbook-sync` al prender WiFi. `notbook-wifi-off` (apagado de arranque)
+  re-chequea dentro del lock y sale sin tocar la radio si existe
+  `wifi_wanted` o `wifi_keep`; ya tampoco borra `wifi_keep`. El apagado
+  explícito (`W` → Apagar WiFi → `notbook-wifi off`) sí limpia ambas marcas y
+  apaga la radio.
+- **Fuente de redes guardadas:** `notbook-sync` ahora lee sólo
+  `/run/notbook/wifi.tsv` (copia viva restaurada desde `/data/state/wifi.tsv` al
+  arrancar). Antes leía también `/data/state/wifi.tsv`, lo que podía resucitar
+  una red borrada antes del próximo flush.
+- Cómo se guardan las conexiones: archivo plano `/run/notbook/wifi.tsv`
+  (`SSID<TAB>PSK` por línea; PSK vacío = red abierta). Cada cambio desde la app
+  usa `write_atomic` y deja marca en `/run/notbook/.dirty/wifi.tsv`; el flush
+  lo persiste atómicamente a `/data/state/wifi.tsv`.
+
+### Gestión de redes guardadas y contraseñas visibles (`src/main.c`)
+
+- Nuevo modal `MODAL_WIFI_SAVED` accesible desde `W` → **Borrar red guardada**:
+  lista todas las redes guardadas (con scroll para >10), `↑`/`↓`/`PageUp`/
+  `PageDown`, `Enter`/`Supr` borra la seleccionada y `Esc` vuelve a la lista
+  WiFi. Al quedar vacía vuelve a la lista; `write_saved_wifi()` persiste el
+  archivo vacío y marca `.dirty`.
+- El campo de contraseña WiFi ahora muestra el texto en claro con cursor `_`
+  (ya no enmascara con `*`), para poder revisar/editar lo escrito.
+- Verificado con prueba unitaria en Docker (`WIFI_DELETE_OK`: dos redes
+  guardadas → borrar primera → queda la segunda y se crea la marca de flush).
+
+## Mejoras de robustez/rendimiento implementadas (iteración 3)
+
+- **Flush atómico en destino:** `notbook-flush` copia cada archivo a
+  `$dst.nbtmp`, hace `mv -f` atómico y sólo entonces borra la marca; si falla
+  borra el temporal y reencola la marca. `notbook-data-mount` ignora `*.nbtmp`
+  y restaura sólo `progress/*.json`, evitando estados truncados o temporales
+  restaurados tras un corte de energía. Probado: copia normal, mismo segundo,
+  no-op sin tocar `/data`, recuperación de `.flushing.*`, sin temporales
+  sobrantes.
+- **Marcas `.dirty` atómicas en la app:** `mark_dirty_rel()` escribe el
+  contenido en un temporal oculto `.mk.<pid>.<seq>` y lo renombra a la marca
+  final. Evita que un flush concurrente vea una marca vacía y la descarte;
+  el glob de `notbook-flush` ignora los archivos que empiezan con `.`.
+- **`save_settings`/`brightness`:** `notbook-brightness` escribe `brightness` y
+  su marca también con temporal + `mv`.
+- **Sin `sync()` global innecesario:** `flush_now()` ahora devuelve estado;
+  apagado/suspensión/salida/sync sólo hacen `sync()` de respaldo si el flush
+  falló (antes siempre ejecutaban `sync()` global tras un flush que ya hizo
+  `sync -f /data/state`).
+- **`fadvise(WILLNEED)` diferido al primer frame:** antes se llamaba dentro de
+  `open_book()` antes de que la app presentara el primer frame; ahora se guarda
+  `warm_pending`/`warm_path` y se ejecuta después de presentar el frame y
+  precargar portadas/textos, para no competir con el layout del capítulo 0 ni
+  retrasar el primer frame. Se mantiene el tope de 64 MB; su efecto real en
+  HDD/USB sigue pendiente de medir en hardware.
+- **Arranque sin `udev-settle` más seguro en hardware:** `notbook-start` espera
+  hasta 5 s (100×50 ms) a `/dev/dri/card0` antes de lanzar SDL KMSDRM (evita
+  fallo/respawn si i915 tarda en registrar el nodo); `notbook-splash` espera
+  igual hasta 5 s. `notbook-start` sólo intenta cerrar plymouth y dormir 0,3 s
+  si existe `/run/plymouth/pid`.
+- **Fallback de barra lateral:** si el renderer no soporta render targets, se
+  marca `sidebar_disabled` y no se reintenta crear el target en cada frame.
+- **Log de validación:** al iniciar registra
+  `biblioteca: N libros (M desde squashfs)` para verificar en hardware/SSH que
+  los libros incluidos se sirven desde SquashFS.
+
+## Validación QEMU adicional (no equivale a hardware real)
+
+Se booteó `out/notbook-x86-debug.iso` en QEMU (`-cpu n270 -smp 1 -m 2048`,
+KMSDRM/llvmpipe, 1024×600, e1000 con hostfwd SSH, disco `data.img`) y se
+accedió por SSH con la clave pública de la Mac:
+
+- `uname`: Linux 7.3.9-0-lts i686.
+- `grep /proc/mounts`: `/dev/loop0 /mnt/live/ro squashfs ro` y
+  `/dev/sda /data ext4 rw,noatime,commit=60,init_itable=0`.
+- `/mnt/live/ro/data/books` contiene los 23 EPUB; AI Engineering coincide
+  exactamente en tamaño y mtime con `/data/books/AI Engineering...`.
+- `/var/log/notbook.log`: `video=KMSDRM renderer=opengles2`, `salida 1024x600`,
+  `biblioteca: 23 libros (23 desde squashfs)`.
+- `/var/log/notbook-debug-net.log`: sshd + DHCP Ethernet OK.
+- Procesos: `notbook`, `notbook-start`, `notbook-evmon`, `notbook-disk` (política
+  de disco).
+
+No se midió rendimiento en QEMU (TCG no representa al N270); sólo
+funcionalidad/rutas/KMSDRM/SSH.
+
+## Pruebas manuales pendientes en hardware real
+
+1. **Con la ISO debug por SSH en la HP Mini** (cuando esté disponible):
+   - Confirmar `biblioteca: 23 libros (23 desde squashfs)` en
+     `/var/log/notbook.log` y comparación stat SquashFS vs `/data`.
+   - `hdparm -C /dev/sda` / `cat /proc/diskstats` / `hdparm -B -S /dev/sda`:
+     verificar que `-B 127 -S 12` hace spindown real a ~60 s, que no hay
+     start/stop excesivos y que `notbook-disk wake` (lectura 4 KB) despierta
+     sin escribir metadata.
+   - Durante lectura de un libro incluido (varias páginas y cambio de capítulo):
+     `cat /proc/diskstats` antes/después y `iostat`/`powertop` fuera de la
+     imagen final; confirmar HDD dormido sin wakeups de ext4/journal, udev,
+     OpenRC ni app; medir idle wakeups y CPU (debería ser casi cero; batería
+     cada 30 s).
+   - Probar efecto de `fadvise(WILLNEED)` (64 MB): primer frame y transición de
+     capítulo con y sin warming; si no aporta beneficio o compite con chapter 0,
+     reducir/quitar el cap.
+   - Confirmar arranque sin `udev-settle` repetido: teclado, tapa, teclas de
+     brillo (`notbook-evmon`), `/dev/dri/card0`, `/data` label en live USB e
+     instalado.
+   - Comparar `opengles2` ARGB8888 vs RGB24 en 945GSE y confirmar si usa i915 o
+     llvmpipe; verificar estabilidad del render target de la barra lateral.
+   - Probar WiFi b43: `W` → escanear/guardar, conectar, borrar red guardada,
+     `Apagar WiFi`, `S` sync; confirmar que el fix de lock elimina la falla de
+     conexión y que las contraseñas se ven al editar.
+   - Probar cierre de tapa durante flush pendiente, suspensión/reanudación,
+     batería baja, SIGTERM/reboot y apagado durante flush; verificar que no
+     quede `.flushing.*` ni se pierda progreso.
+   - Pruebas funcionales completas: navegación biblioteca/búsqueda, abrir EPUB
+     incluido/importado, páginas ±, capítulos, `G`, temas/tamaños/interlineado,
+     bookmarks layout-independientes, USB import, rsync, instalador con `s`.
+2. **Instalación destructiva en HDD** no fue ejecutada (requiere autorización
+   explícita y hardware); sólo se verificó sintaxis y lógica de confirmación `s`.
+
+## Limitaciones restantes (iteración 3)
+
+- La validación en HP Mini real sigue siendo el mayor pendiente; esta iteración
+  deja preparada la ISO debug+SSH para hacerla de forma remota cuando se pueda
+  bootear en la netbook.
+- El store MuPDF de 128 MB, la LRU de 2 documentos y el reflow completo en la
+  primera apertura de EPUB importados se mantienen sin cambios (sin evidencia
+  de hardware que justifique cambiarlos).
+- `/data` sigue montándose `rw` al arranque; el journal ext4 (`commit=60`) y el
+  mount pueden generar algún wakeup inicial. Montaje `ro` con remount-on-write
+  queda como experimento futuro con validación de recuperación ante corte.
+- Las notas siguen ausentes intencionalmente (eliminadas en `9390b22`).
+
+## ISO entregada (iteración 3)
+
+- Producción: `out/notbook-x86.iso` (sin SSH ni scripts de depuración).
+- Depuración/desarrollo: `out/notbook-x86-debug.iso` (`make iso-debug`, con
+  red automática + `sshd` root por clave pública de esta Mac).

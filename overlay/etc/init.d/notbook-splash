@@ -10,7 +10,7 @@ start() {
   # El nodo DRM suele aparecer por devtmpfs en pocos ms; no esperar a que
   # udev-settle termine todos los dispositivos del sistema.
   i=0
-  while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 40 ]; do
+  while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
   done

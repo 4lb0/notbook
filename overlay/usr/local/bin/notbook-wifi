@@ -5,6 +5,16 @@
 #   notbook-wifi off     -> bloquea la radio por rfkill y apaga LED
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 IFACE=""
+WANTED=/run/notbook/wifi_wanted
+LOCK=/run/notbook-wifi.lock
+
+# Serializa con notbook-wifi-off de arranque y notbook-sync: si el apagado
+# de arranque está en curso, esperamos a que termine antes de prender la radio.
+mkdir -p /run/notbook
+if command -v flock >/dev/null 2>&1; then
+  exec 8>"$LOCK"
+  flock 8
+fi
 
 find_iface() {
   for d in /sys/class/net/wlan* /sys/class/net/wlp*; do
@@ -30,7 +40,7 @@ wifi_up() {
 }
 
 wifi_down() {
-  rm -f /run/notbook/wifi_keep
+  rm -f /run/notbook/wifi_keep "$WANTED"
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
@@ -58,7 +68,7 @@ wifi_down() {
 
 scan() {
   wifi_up || return 1
-  touch /run/notbook/wifi_keep
+  touch /run/notbook/wifi_keep "$WANTED"
   raw=/tmp/notbook-wifi-scan.raw
   timeout 15 iw dev "$IFACE" scan 2>/dev/null > "$raw" || true
   if [ ! -s "$raw" ]; then
@@ -153,7 +163,7 @@ connect() {
     return 1
   fi
   ssid=$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
-  touch /run/notbook/wifi_keep
+  touch /run/notbook/wifi_keep "$WANTED"
   /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
   /usr/local/bin/notbook-smbd start 2>/dev/null || true
   echo "OK: conectado ${ssid:+a $ssid }IP $ipv4"

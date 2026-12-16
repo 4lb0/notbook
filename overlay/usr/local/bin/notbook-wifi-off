@@ -4,8 +4,19 @@
 # controlar el LED; la radio queda apagada). Si se descarga el módulo, en la
 # HP Mini el LED vuelve a prenderse.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+WANTED=/run/notbook/wifi_wanted
+LOCK=/run/notbook-wifi.lock
 
-rm -f /run/notbook/wifi_keep
+# No apagar si la app/usuario ya pidió WiFi (primer arranque, tecla W, sync).
+# La marca wifi_keep/wifi_wanted la crea notbook-wifi/notbook-sync; el apagado
+# explícito desde la app usa `notbook-wifi off`, que sí limpia las marcas.
+mkdir -p /run/notbook
+[ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
+if command -v flock >/dev/null 2>&1; then
+  exec 8>"$LOCK"
+  flock 8
+fi
+[ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
 /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
 /usr/local/bin/notbook-smbd stop 2>/dev/null || true
 

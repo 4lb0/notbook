@@ -158,8 +158,8 @@ typedef struct {
 
 enum { MODE_LIBRARY = 0, MODE_READER = 1 };
 enum { MODAL_NONE = 0, MODAL_SYNC, MODAL_NOTICE, MODAL_CONFIRM_POWER,
-       MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_GOTO_PAGE, MODAL_CHAPTERS,
-       MODAL_SYNC_URL };
+       MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_WIFI_SAVED, MODAL_GOTO_PAGE,
+       MODAL_CHAPTERS, MODAL_SYNC_URL };
 
 typedef struct {
     SDL_Window *win;
@@ -262,11 +262,17 @@ typedef struct {
     /* Capítulo actual según el outline del EPUB */
     char chapter[200];
 
+    /* Calentado de page cache del EPUB diferido al primer frame */
+    int warm_pending;
+    char warm_path[1024];
+    int sidebar_disabled;
+
     WifiNet saved_wifi[MAX_SAVED_WIFI];
     int nsaved_wifi;
     char wifi_scan[MAX_SCAN_WIFI][65];
     int nwifi_scan;
     int wifi_sel;
+    int wifi_saved_sel;
     char wifi_pending_ssid[65];
     char wifi_pass[65];
     int wifi_was_active;
@@ -330,12 +336,20 @@ static void mark_dirty_rel(const char *rel) {
     char path[1200];
     snprintf(path, sizeof path, "%s/%s", DIRTY_DIR, name);
     if (access(path, F_OK) == 0) return;
-    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    /* Crear la marca con contenido completo de forma atómica: un flush
+       concurrente puede escanear .dirty mientras escribimos. El temporal
+       empieza con '.' y el glob shell de notbook-flush no lo ve. */
+    static unsigned seq = 0;
+    char tmppath[1200];
+    snprintf(tmppath, sizeof tmppath, "%s/.mk.%ld.%u", DIRTY_DIR, (long)getpid(), seq++);
+    int fd = open(tmppath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd < 0) return;
-    size_t len = strlen(rel);
-    ssize_t wr = write(fd, rel, len);
-    if (wr == (ssize_t)len) write(fd, "\n", 1);
+    char line[300];
+    int len = snprintf(line, sizeof line, "%s\n", rel);
+    ssize_t wr = write(fd, line, (size_t)len);
     close(fd);
+    if (wr != (ssize_t)len || rename(tmppath, path) != 0)
+        unlink(tmppath);
 }
 
 static void mark_dirty_path(const char *path) {
@@ -1110,6 +1124,16 @@ static void write_saved_wifi(App *a) {
     a->dirty = 1;
 }
 
+static void wifi_delete_saved(App *a, int idx) {
+    if (idx < 0 || idx >= a->nsaved_wifi) return;
+    for (int i = idx; i < a->nsaved_wifi - 1; i++)
+        a->saved_wifi[i] = a->saved_wifi[i + 1];
+    a->nsaved_wifi--;
+    if (a->nsaved_wifi > 0)
+        memset(&a->saved_wifi[a->nsaved_wifi], 0, sizeof(a->saved_wifi[0]));
+    write_saved_wifi(a);
+}
+
 static void wifi_save_net(App *a, const char *ssid, const char *psk) {
     if (!ssid || !ssid[0]) return;
     int idx = wifi_saved_index(a, ssid);
@@ -1209,12 +1233,14 @@ static void wait_flush_child(App *a) {
     }
 }
 
-static void flush_now(App *a) {
+static int flush_now(App *a) {
     wait_flush_child(a);
     int st = system(FLUSH_BIN " >/dev/null 2>&1");
-    if (st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0) a->dirty = 0;
+    int ok = (st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (ok) a->dirty = 0;
     else logmsg("aviso: flush falló (status=%d)", st);
     a->last_flush_ms = SDL_GetTicks();
+    return ok ? 0 : -1;
 }
 
 /* Volcado periódico en segundo plano: no congela la lectura mientras el
@@ -2132,7 +2158,10 @@ static void open_book(App *a, int book_index) {
     update_chapter(a);
     render_reader_page(a);
     save_progress(a);
-    if (!from_cache) warm_epub_cache(book_src_path(b));
+    if (!from_cache) {
+        snprintf(a->warm_path, sizeof a->warm_path, "%s", book_src_path(b));
+        a->warm_pending = 1;
+    }
     a->need_redraw = 1;
 }
 
@@ -2510,8 +2539,7 @@ static void modal_confirm_power(App *a) {
 
 static void do_poweroff(App *a) {
     if (a->mode == MODE_READER && a->doc) save_progress(a);
-    flush_now(a);
-    sync();
+    if (flush_now(a) != 0) sync();
     logmsg("apagando equipo");
     SDL_Quit();
     execl("/sbin/poweroff", "poweroff", NULL);
@@ -2554,7 +2582,7 @@ static void trigger_sync(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Enter para cerrar");
     a->modal = MODAL_NOTICE;
     a->dirty = 1;
-    flush_now(a);
+    if (flush_now(a) != 0) sync();
     update_power_state(a, 1);
     a->need_redraw = 1;
 }
@@ -2575,8 +2603,7 @@ static void suspend_now(App *a, const char *reason) {
     a->modal = MODAL_NOTICE;
     draw_current(a);
     SDL_RenderPresent(a->ren);
-    flush_now(a);
-    sync();
+    if (flush_now(a) != 0) sync();
     logmsg("suspendiendo: %s", reason);
     system("echo mem > /sys/power/state");
     /* al volver */
@@ -2622,7 +2649,8 @@ static void draw_modal(App *a) {
     SDL_RenderFillRect(a->ren, &full);
 
     if (a->modal == MODAL_WIFI_LIST) {
-        int extra = a->wifi_up ? 1 : 0;
+        int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
+        int extra = (a->wifi_up ? 1 : 0) + del_row;
         int rows = a->nwifi_scan + extra;
         int w = 640, h = 150 + rows * 38;
         if (h > 540) h = 540;
@@ -2645,16 +2673,56 @@ static void draw_modal(App *a) {
                 draw_text(a, a->f_small, "guardada", t->accent,
                           x + w - 40, ry + 8, 110, 2);
         }
-        if (extra) {
-            int i = a->nwifi_scan;
-            int ry = row_y + i * 38;
-            int selected = i == a->wifi_sel;
+        int ri = a->nwifi_scan;
+        if (del_row) {
+            int ry = row_y + ri * 38;
+            int selected = ri == a->wifi_sel;
+            if (selected)
+                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+            draw_text(a, selected ? a->f_ui_b : a->f_ui, "Borrar red guardada",
+                      t->fg, x + 42, ry + 5, w - 190, 0);
+            ri++;
+        }
+        if (a->wifi_up) {
+            int ry = row_y + ri * 38;
+            int selected = ri == a->wifi_sel;
             if (selected)
                 fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
             draw_text(a, selected ? a->f_ui_b : a->f_ui, "Apagar WiFi",
                       t->accent, x + 42, ry + 5, w - 190, 0);
         }
         draw_text(a, a->f_small, "↑↓ Elegir   Enter Aceptar   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+        return;
+    }
+
+    if (a->modal == MODAL_WIFI_SAVED) {
+        int visible = 10;
+        int w = 560, h = 150 + (a->nsaved_wifi < visible ? a->nsaved_wifi : visible) * 38;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Redes guardadas", t->fg, x + 50, y + 22, w - 90, 0);
+        draw_text(a, a->f_small, "Enter o Supr borra la red seleccionada",
+                  t->muted, x + 34, y + 66, w - 68, 0);
+        int first = 0;
+        if (a->nsaved_wifi > visible) {
+            if (a->wifi_saved_sel >= visible / 2)
+                first = a->wifi_saved_sel - visible / 2;
+            if (first > a->nsaved_wifi - visible) first = a->nsaved_wifi - visible;
+            if (first < 0) first = 0;
+        }
+        int row_y = y + 96;
+        for (int i = first; i < a->nsaved_wifi && i < first + visible; i++) {
+            int ry = row_y + (i - first) * 38;
+            int selected = (i == a->wifi_saved_sel);
+            if (selected)
+                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+            draw_text(a, selected ? a->f_ui_b : a->f_ui, a->saved_wifi[i].ssid, t->fg,
+                      x + 42, ry + 5, w - 84, 0);
+        }
+        draw_text(a, a->f_small, "↑↓ Elegir   Enter Borrar   Esc Volver",
                   t->accent, x + w / 2, y + h - 36, w - 60, 1);
         return;
     }
@@ -2673,13 +2741,9 @@ static void draw_modal(App *a) {
         fill_round_rect(a->ren, bx, by, bw, bh, 10, t->bg, 255);
         draw_outline_round(a->ren, bx, by, bw, bh, 10, t->accent, 255);
         if (a->wifi_pass[0]) {
-            char masked[140] = "";
-            size_t n = strlen(a->wifi_pass);
-            if (n > 60) n = 60;
-            for (size_t i = 0; i < n; i++) masked[i] = '*';
-            masked[n] = '_';
-            masked[n + 1] = 0;
-            draw_text(a, a->f_ui, masked, t->fg, bx + 14, by + 9, bw - 28, 0);
+            char shown[140];
+            snprintf(shown, sizeof shown, "%s_", a->wifi_pass);
+            draw_text(a, a->f_ui, shown, t->fg, bx + 14, by + 9, bw - 28, 0);
         } else {
             draw_text(a, a->f_small, "Escribí la contraseña (Enter vacío = red abierta)",
                       t->muted, bx + 14, by + 12, bw - 28, 0);
@@ -3205,10 +3269,15 @@ static int sidebar_cache_matches(App *a) {
 }
 
 static void draw_sidebar_cached(App *a) {
+    if (a->sidebar_disabled) {
+        draw_sidebar(a);
+        return;
+    }
     if (!a->sidebar_tex) {
         a->sidebar_tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
                                            SDL_TEXTUREACCESS_TARGET, WIN_W, WIN_H);
         if (!a->sidebar_tex) {
+            a->sidebar_disabled = 1;
             draw_sidebar(a);
             return;
         }
@@ -3221,6 +3290,7 @@ static void draw_sidebar_cached(App *a) {
         if (SDL_SetRenderTarget(a->ren, a->sidebar_tex) != 0) {
             SDL_DestroyTexture(a->sidebar_tex);
             a->sidebar_tex = NULL;
+            a->sidebar_disabled = 1;
             draw_sidebar(a);
             return;
         }
@@ -3291,16 +3361,22 @@ static void handle_key(App *a, SDL_Keycode k) {
                 request_frame(a);
             }
         } else if (a->modal == MODAL_WIFI_LIST) {
+            int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
             if (k == SDLK_UP) {
                 if (a->wifi_sel > 0) a->wifi_sel--;
                 request_frame(a);
             } else if (k == SDLK_DOWN) {
-                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0);
+                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0) + del_row;
                 if (a->wifi_sel < maxsel) a->wifi_sel++;
                 request_frame(a);
             } else if (is_enter(k)) {
-                int extra = a->wifi_up ? 1 : 0;
-                if (extra && a->wifi_sel == a->nwifi_scan) {
+                int del_idx = a->nwifi_scan;
+                int power_idx = a->nwifi_scan + del_row;
+                if (del_row && a->wifi_sel == del_idx) {
+                    a->wifi_saved_sel = 0;
+                    a->modal = MODAL_WIFI_SAVED;
+                    request_frame(a);
+                } else if (a->wifi_up && a->wifi_sel == power_idx) {
                     char oc[256];
                     snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
                     if (system(oc) != -1) { /* apagar WiFi a pedido */ }
@@ -3309,7 +3385,7 @@ static void handle_key(App *a, SDL_Keycode k) {
                     update_power_state(a, 1);
                     show_osd(a, "WiFi apagado");
                     request_frame(a);
-                } else if (a->nwifi_scan > 0) {
+                } else if (a->nwifi_scan > 0 && a->wifi_sel < a->nwifi_scan) {
                     snprintf(a->wifi_pending_ssid, sizeof a->wifi_pending_ssid,
                              "%s", a->wifi_scan[a->wifi_sel]);
                     a->wifi_pass[0] = 0;
@@ -3321,6 +3397,39 @@ static void handle_key(App *a, SDL_Keycode k) {
                 }
             } else if (k == SDLK_ESCAPE) {
                 wifi_modal_close(a, 0);
+            }
+        } else if (a->modal == MODAL_WIFI_SAVED) {
+            if (k == SDLK_ESCAPE) {
+                a->modal = MODAL_WIFI_LIST;
+                int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
+                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0) + del_row;
+                if (a->wifi_sel > maxsel) a->wifi_sel = maxsel > 0 ? maxsel : 0;
+                request_frame(a);
+            } else if (k == SDLK_UP) {
+                if (a->wifi_saved_sel > 0) a->wifi_saved_sel--;
+                request_frame(a);
+            } else if (k == SDLK_DOWN) {
+                if (a->wifi_saved_sel < a->nsaved_wifi - 1) a->wifi_saved_sel++;
+                request_frame(a);
+            } else if (k == SDLK_PAGEUP) {
+                a->wifi_saved_sel -= 5;
+                if (a->wifi_saved_sel < 0) a->wifi_saved_sel = 0;
+                request_frame(a);
+            } else if (k == SDLK_PAGEDOWN) {
+                a->wifi_saved_sel += 5;
+                if (a->wifi_saved_sel >= a->nsaved_wifi)
+                    a->wifi_saved_sel = a->nsaved_wifi > 0 ? a->nsaved_wifi - 1 : 0;
+                request_frame(a);
+            } else if (is_enter(k) || k == SDLK_DELETE || k == SDLK_KP_PERIOD) {
+                wifi_delete_saved(a, a->wifi_saved_sel);
+                if (a->nsaved_wifi == 0) {
+                    a->modal = MODAL_WIFI_LIST;
+                    int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0);
+                    if (a->wifi_sel > maxsel) a->wifi_sel = maxsel > 0 ? maxsel : 0;
+                } else if (a->wifi_saved_sel >= a->nsaved_wifi) {
+                    a->wifi_saved_sel = a->nsaved_wifi - 1;
+                }
+                request_frame(a);
             }
         } else if (a->modal == MODAL_SYNC_URL) {
             if (k == SDLK_ESCAPE) {
@@ -3737,7 +3846,12 @@ int main(int argc, char **argv) {
     }
 
     rescan_library(&app, app.last_id);
-    logmsg("biblioteca: %d libros", app.nbooks);
+    {
+        int nsq = 0;
+        for (int i = 0; i < app.nbooks; i++)
+            if (strncmp(app.books[i].src, "/mnt/live/ro/", 13) == 0) nsq++;
+        logmsg("biblioteca: %d libros (%d desde squashfs)", app.nbooks, nsq);
+    }
 
     if (app.snapshot) {
         int rc = do_snapshot(&app, shot_state, shot_theme, shot_page, shot_book, shot_path);
@@ -3874,6 +3988,10 @@ int main(int argc, char **argv) {
             preload_share_covers(&app);
             if (!app.snapshot) preload_library_texts(&app);
         }
+        if (app.warm_pending) {
+            app.warm_pending = 0;
+            warm_epub_cache(app.warm_path);
+        }
 
         now = SDL_GetTicks();
         Uint32 timeout = (app.mode == MODE_LIBRARY) ? USB_POLL_MS : BATTERY_POLL_MS;
@@ -3907,7 +4025,7 @@ int main(int argc, char **argv) {
 
     logmsg("saliendo");
     if (app.mode == MODE_READER && app.doc) save_progress(&app);
-    flush_now(&app);
+    if (flush_now(&app) != 0) sync();
     close_reader_doc(&app);
     doc_cache_clear(&app);
     free_books(&app);

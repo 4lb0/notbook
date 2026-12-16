@@ -109,7 +109,7 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
 ### Estado y persistencia
 
 - `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `cache/`, `.dirty/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
-- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y cada 120 s con AC, de forma asíncrona e incremental). Cada escritura atómica deja una marca en `/run/notbook/.dirty/`; el flush copia sólo esos archivos (sin depender de mtime/RTC) y sincroniza `/data` con `sync -f`; si no hay cambios no toca el HDD.
+- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y cada 120 s con AC, de forma asíncrona e incremental). Cada escritura atómica deja una marca en `/run/notbook/.dirty/`; el flush copia sólo esos archivos (sin depender de mtime/RTC), escribe cada destino con temporal + `mv` atómico y sincroniza `/data` con `sync -f`; si no hay cambios no toca el HDD.
 - Progreso: `progress/<id>.json` con `bookmark` (MuPDF), `page`, `total` y firma de layout (`fs`, `lh`, `lv`).
 - Caché de layout: `/usr/share/notbook/cache` (precomputada en build para los libros incluidos) y `/data/state/cache` (libros nuevos/sincronizados); contiene el acelerador EPUB de MuPDF (conteo de páginas por capítulo) y el outline con páginas resueltas. Se lee directo de esas ubicaciones, sin copiarse a tmpfs en el arranque.
 - Libros incluidos: si la copia en SquashFS (`/mnt/live/ro/data/books`) coincide en tamaño/mtime con `/data/books`, la app lee el EPUB desde SquashFS (en live USB no toca el HDD de datos). Al abrir un libro se calienta en page cache del kernel el EPUB completo (hasta 64 MB) y se precargan portadas/textos de la biblioteca y el outline junto al documento en la LRU, para que la lectura y el cambio entre libros recientes no despierten el HDD.
@@ -137,6 +137,7 @@ Todo el build corre dentro de Docker (`linux/386`) mediante el `Makefile`:
 
 ```sh
 make iso           # ISO + app + initramfs
+make iso-debug     # ISO de depuración/desarrollo: red + sshd (NO producción)
 make data          # disco de datos ext4 (out/data.img)
 make all           # iso + data
 make preview       # capturas de UI en Docker (ver más abajo)
@@ -146,6 +147,16 @@ make run-headless  # QEMU sin ventana (tests/capturas; serial en out/serial.log)
 make shell         # shell dentro de la imagen de build
 make clean         # limpia ISO, data.img, logs y capturas de out/
 ```
+
+### ISO de depuración / desarrollo (`make iso-debug`)
+
+Genera `out/notbook-x86-debug.iso` (separada de la ISO de producción) con
+`openssh-server`, un servicio OpenRC propio y la clave pública de esta máquina
+(`~/.ssh/id_ed25519.pub`) en `/root/.ssh/authorized_keys`. Al arrancar levanta
+Ethernet por DHCP y, si no hay IP, intenta conectarse con las redes WiFi
+guardadas; inicia `sshd` en el puerto 22 (root sólo por clave pública, sin
+password) y registra el estado en `/var/log/notbook-debug-net.log`. Sirve para
+validar hardware real por SSH; no se incluye en la ISO normal.
 
 Variables útiles:
 
@@ -217,7 +228,7 @@ En el **primer arranque tras instalar** (marcador `/data/state/.firstboot`), o s
 | `/` | Buscar por título o autor (sin acentos) |
 | `Esc` | Limpiar búsqueda / salir de búsqueda |
 | `S` | Sincronizar biblioteca por rsync |
-| `W` | Escanear y guardar redes WiFi |
+| `W` | Escanear/guardar redes WiFi, borrar red guardada o apagar WiFi |
 | `R` | Recargar biblioteca |
 | `T` | Cambiar tema |
 | `[` `]` (o `-` `+`) | Bajar / subir brillo (10%) |
@@ -255,7 +266,11 @@ En el **primer arranque tras instalar** (marcador `/data/state/.firstboot`), o s
 - `G`: ingresar dígitos y `Enter` para ir a la página; `Backspace` borra; `Esc` cancela.
 - `C`: `↑`/`↓`, `PageUp`/`PageDown` y `Enter` para saltar; `Esc` cierra.
 - `W`: elegir red con `↑`/`↓` y `Enter`; ingresar contraseña (vacía para red abierta) y `Enter` guarda; `Esc` cancela.
-- `Q`: `Enter`/`Y` confirma apagado, `Esc`/`N` cancela.
+- `W`: la lista incluye las redes escaneadas, **Borrar red guardada** (abre la
+  lista de redes guardadas; `↑`/`↓` elige, `Enter`/`Supr` borra, `Esc` vuelve) y
+  **Apagar WiFi**. En el campo de contraseña se muestra el texto en claro para
+  poder revisarlo/editarlo.
+- `Q`: `Enter`/`Y` confirma apagado, `Esc`/`N` cancela; `S` suspende.
 
 ## Sincronización de libros (rsync)
 
@@ -280,7 +295,8 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 - Chip BCM4312 con driver `b43`, **apagado por defecto**: `overlay/etc/modprobe.d/notbook-wifi.conf` blacklistea `b43`/`b43legacy`/`brcmsmac`, `rfkill` bloquea la radio y `notbook-wifi-off` apaga el LED azul al arrancar.
 - `notbook-wifi-off` carga `b43` al arrancar, bloquea la radio por `rfkill` y apaga el LED azul. El módulo **queda cargado** (con la radio bloqueada): en la HP Mini, descargarlo (`rmmod b43`) hace que el LED azul vuelva a prenderse. La interfaz se considera apagada según `rfkill`.
 - Conexión con `wpa_supplicant` + `udhcpc`.
-- Redes guardadas por la app en `/run/notbook/wifi.tsv` (SSID + PSK, persistido a `/data/state/wifi.tsv`); al sincronizar se prueban automáticamente. `WIFI_SSID`/`WIFI_PSK` en `/etc/notbook/sync.conf` son un fallback opcional.
+- Redes guardadas por la app en `/run/notbook/wifi.tsv`: una línea por red con `SSID<TAB>PSK` (PSK vacío = red abierta). Se persiste a `/data/state/wifi.tsv` con el flush (`wifi.tsv` queda marcado en `.dirty`); `/run/notbook/wifi.tsv` es la copia viva que usan la app, `notbook-wifi` y `notbook-sync`. Al sincronizar se prueban automáticamente. `WIFI_SSID`/`WIFI_PSK` en `/etc/notbook/sync.conf` son un fallback opcional.
+- Las operaciones WiFi (`notbook-wifi`, `notbook-sync`) y el apagado de arranque (`notbook-wifi-off`) se serializan con `flock` sobre `/run/notbook-wifi.lock` y la marca `/run/notbook/wifi_wanted`: si la app/usuario ya pidió WiFi, el apagado de arranque no lo pisa. El apagado explícito desde la app (`W` → Apagar WiFi) sí limpia las marcas y apaga la radio.
 - Al guardar una red con `W`, la app corre `notbook-wifi connect`, verifica asociación + IP y muestra si conectó; si conecta, **deja el WiFi encendido y marca `/run/notbook/wifi_keep`**, con batería o enchufado. **W enciende el WiFi y lo deja encendido** (también desde el lector); para apagarlo manualmente: `W` y elegir **Apagar WiFi** al final de la lista.
 - Después de sincronizar (`S`): si el WiFi fue prendido manualmente (`wifi_keep`) o el equipo está enchufado (AC/cargando), queda conectado; si el sync lo levantó solo y está con batería, lo apaga al terminar.
 - La barra lateral muestra la **IP de red** del equipo cuando hay WiFi/conexión, y los diálogos de WiFi/sync muestran la IP y la URL de rsync externo.

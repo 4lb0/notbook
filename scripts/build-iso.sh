@@ -12,6 +12,7 @@ BRANCH=${ALPINE_BRANCH:-edge}
 MIRROR=${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
 VOLID=NOTBOOK
 ZSTD_LEVEL=${ZSTD_LEVEL:-12}
+DEBUG_SSH=${DEBUG_SSH:-0}
 
 say()  { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33mWARN: %s\033[0m\n' "$*" >&2; }
@@ -37,9 +38,13 @@ mknod -m 666 "$R/dev/tty" c 5 0; mknod -m 600 "$R/dev/console" c 5 1
 cp /etc/resolv.conf "$R/etc/resolv.conf"
 
 say "Instalando paquetes del sistema"
+EXTRA_PKGS=""
+if [ "$DEBUG_SSH" = 1 ]; then
+  EXTRA_PKGS="openssh-server"
+fi
 # shellcheck disable=SC2046
 apk add --root "$R" --initdb --update-cache --cache-dir /cache --no-progress \
-  $(pkgs) || warn "apk add terminó con errores; revisar el log"
+  $(pkgs) $EXTRA_PKGS || warn "apk add terminó con errores; revisar el log"
 
 say "Configuración base"
 echo notbook > "$R/etc/hostname"
@@ -57,6 +62,23 @@ say "Overlay"
 cp -a "$LIVE/overlay/." "$R/"
 chmod 755 "$R"/usr/local/bin/* "$R"/etc/init.d/notbook-* 2>/dev/null || true
 chmod 755 "$R"/etc/notbook 2>/dev/null || true
+
+if [ "$DEBUG_SSH" = 1 ]; then
+  say "Overlay de depuración (red + SSH solo para debug/desarrollo)"
+  cp -a "$LIVE/overlay-debug/." "$R/"
+  chmod 755 "$R/usr/local/bin/notbook-debug-net" "$R/etc/init.d/notbook-debug-net"
+  mkdir -p "$R/root/.ssh"
+  chmod 700 "$R/root" "$R/root/.ssh"
+  if [ -f /out/debug_authorized_keys ]; then
+    cp /out/debug_authorized_keys "$R/root/.ssh/authorized_keys"
+    chmod 600 "$R/root/.ssh/authorized_keys"
+  else
+    warn "falta /out/debug_authorized_keys; no habrá clave SSH autorizada"
+  fi
+  # root con password deshabilitada por '*' (no bloqueada para pubkey)
+  sed -i 's/^root:[^:]*:/root:*:/' "$R/etc/shadow"
+  in_root ssh-keygen -A >/dev/null 2>&1 || true
+fi
 
 say "Incluyendo libros en el live (/data/books)"
 mkdir -p "$R/data/books" "$R/data/state"
@@ -76,6 +98,7 @@ say "Servicios OpenRC"
 for s in devfs dmesg udev udev-trigger notbook-splash; do svc $s sysinit; done
 for s in modules sysctl hostname bootmisc seedrng localmount; do svc $s boot; done
 for s in notbook-data notbook-evmon; do svc $s default; done
+if [ "$DEBUG_SSH" = 1 ]; then svc notbook-debug-net default; fi
 for s in mount-ro killprocs savecache; do svc $s shutdown; done
 # el módulo bochs (QEMU stdvga) y e1000 se autocargan por modalias; nada extra.
 
@@ -144,10 +167,16 @@ cp $SL/isolinux.bin $SL/ldlinux.c32 $SL/libutil.c32 $SL/libcom32.c32 $SL/menu.c3
 cp "$LIVE/boot/isolinux.cfg" "$ISO/boot/syslinux/isolinux.cfg"
 
 say "ISO"
-NAME=notbook-$ARCH-$(date +%Y%m%d).iso
+if [ "$DEBUG_SSH" = 1 ]; then
+  NAME=notbook-$ARCH-debug-$(date +%Y%m%d).iso
+  LINK=notbook-$ARCH-debug.iso
+else
+  NAME=notbook-$ARCH-$(date +%Y%m%d).iso
+  LINK=notbook-$ARCH.iso
+fi
 xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -volid "$VOLID" \
   -isohybrid-mbr $SL/isohdpfx.bin \
   -c boot/syslinux/boot.cat -b boot/syslinux/isolinux.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
   -o "$OUT/$NAME" "$ISO"
-ln -sf "$NAME" "$OUT/notbook-$ARCH.iso"
+ln -sf "$NAME" "$OUT/$LINK"
 ls -lh "$OUT/$NAME" "$ISO/live/rootfs.squashfs"

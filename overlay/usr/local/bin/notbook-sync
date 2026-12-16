@@ -5,6 +5,13 @@
 # (/run/notbook/wifi.tsv) y/o WIFI_SSID/WIFI_PSK de sync.conf; si no hay
 # WiFi disponible, usa ethernet (QEMU: eth0 con udhcpc).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LOCK=/run/notbook-wifi.lock
+WANTED=/run/notbook/wifi_wanted
+mkdir -p /run/notbook
+if command -v flock >/dev/null 2>&1; then
+  exec 8>"$LOCK"
+  flock 8
+fi
 CFG=/etc/notbook/sync.conf
 [ -r "$CFG" ] && . "$CFG"
 URL=""
@@ -82,6 +89,7 @@ wifi_on() {
     i=$((i + 1))
   done
   [ -n "$IFACE" ] || { log "no apareció interfaz WiFi"; return 1; }
+  touch "$WANTED"
   ip link set "$IFACE" up 2>/dev/null || true
   killall wpa_supplicant 2>/dev/null || true
   killall udhcpc 2>/dev/null || true
@@ -95,13 +103,16 @@ wifi_on() {
   SEEN_NETS=""
   NET_COUNT=0
   add_net "$WIFI_SSID" "$WIFI_PSK"
-  for f in /run/notbook/wifi.tsv /data/state/wifi.tsv; do
-    [ -r "$f" ] || continue
+  # /run/notbook/wifi.tsv es la fuente viva (restaurada desde /data al
+  # arrancar); no leer también /data/state/wifi.tsv o resucitaría redes
+  # borradas antes del próximo flush.
+  f=/run/notbook/wifi.tsv
+  if [ -r "$f" ]; then
     while IFS="$(printf '\t')" read -r ssid psk; do
       [ -n "$ssid" ] || continue
       add_net "$ssid" "$psk"
     done < "$f"
-  done
+  fi
   if [ "$NET_COUNT" -eq 0 ]; then
     log "sin redes WiFi guardadas"
     return 1
@@ -132,6 +143,7 @@ wifi_on() {
 }
 
 wifi_off() {
+  rm -f "$WANTED"
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true

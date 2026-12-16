@@ -1,0 +1,70 @@
+#!/bin/sh
+# SOLO ISO DE DEPURACIÓN/DESARROLLO:
+# Espera al estado de notbook, levanta Ethernet (DHCP) y, si no hay IP,
+# intenta las redes WiFi guardadas; arranca sshd para acceso remoto root
+# (sólo clave pública, sin password).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+log() { echo "$(date '+%H:%M:%S') debug-net: $*"; }
+
+has_ip() {
+  ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ { found=1 } END { exit !found }'
+}
+
+eth_up() {
+  found=0
+  for d in /sys/class/net/eth* /sys/class/net/en*; do
+    [ -e "$d" ] || continue
+    i=${d##*/}
+    found=1
+    log "subiendo ethernet $i"
+    ip link set "$i" up 2>/dev/null || true
+    udhcpc -i "$i" -n -q -t 8 -T 2 \
+      -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+    if has_ip; then
+      log "IP ethernet: $(ip -4 addr show dev "$i" 2>/dev/null | awk '/inet / {print $2; exit}')"
+      return 0
+    fi
+  done
+  [ "$found" = 1 ] || log "sin interfaz ethernet"
+  return 1
+}
+
+start_sshd() {
+  mkdir -p /run/sshd /var/empty
+  [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
+  if [ ! -f /run/sshd.pid ] || ! kill -0 "$(cat /run/sshd.pid 2>/dev/null)" 2>/dev/null; then
+    /usr/sbin/sshd 2>>/var/log/notbook-debug-net.log || true
+  fi
+  log "sshd escuchando en puerto 22"
+}
+
+# Esperar a notbook-data-mount para que exista /run/notbook y el estado
+while [ ! -e /run/notbook-ready ]; do
+  sleep 0.2
+done
+mkdir -p /run/notbook
+
+log "iniciando red de depuración"
+start_sshd
+eth_up || true
+
+# Si no hay red cableada, intentar WiFi con redes guardadas (y reintentar
+# Ethernet/WiFi cada 15 s mientras siga sin IP).
+i=0
+while ! has_ip && [ "$i" -lt 120 ]; do
+  i=$((i + 1))
+  if [ -s /run/notbook/wifi.tsv ] || [ -s /data/state/wifi.tsv ]; then
+    log "intentando WiFi guardada (intento $i)"
+    /usr/local/bin/notbook-wifi connect >>/var/log/notbook-debug-net.log 2>&1 || true
+  else
+    eth_up || true
+  fi
+  has_ip && break
+  sleep 15
+done
+
+if has_ip; then
+  log "red lista: $(ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ {print $2}' | tr '\n' ' ')"
+else
+  log "sin IP todavía; reintentos agotados"
+fi

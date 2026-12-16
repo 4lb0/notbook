@@ -30,10 +30,14 @@ start() {
     # de lecturas aleatorias de portadas/caché en cada arranque.
     for f in /data/state/* /data/state/.[!.]*; do
       [ -f "$f" ] || continue
+      case "$f" in *.nbtmp) continue ;; esac
       cp -a "$f" /run/notbook/ 2>/dev/null || true
     done
     if [ -d /data/state/progress ]; then
-      cp -a /data/state/progress/. /run/notbook/progress/ 2>/dev/null || true
+      for f in /data/state/progress/*.json; do
+        [ -f "$f" ] || continue
+        cp -a "$f" /run/notbook/progress/ 2>/dev/null || true
+      done
     fi
   fi
   # Semilla de índice precomputado en el live (evita hashear libros en el

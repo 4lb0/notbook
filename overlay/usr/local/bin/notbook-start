@@ -8,12 +8,18 @@ export SDL_VIDEO_KMSDRM_DEVICE=/dev/dri/card0
 export LANG=C.UTF-8
 
 # Liberar DRM/consola del splash antes de lanzar app o instalador
-timeout 2 /usr/bin/plymouth --quit >/dev/null 2>&1 || true
 if [ -f /run/plymouth/pid ]; then
+  timeout 2 /usr/bin/plymouth --quit >/dev/null 2>&1 || true
   kill "$(cat /run/plymouth/pid 2>/dev/null)" 2>/dev/null || true
   rm -f /run/plymouth/pid
+  sleep 0.3
 fi
-sleep 0.3
+# Sin udev-settle, el módulo DRM puede tardar unos ms en registrar card0.
+i=0
+while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 100 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
 
 # Opción "Instalar" del menú de arranque del live
 if grep -q 'notbook.install=1' /proc/cmdline 2>/dev/null; then

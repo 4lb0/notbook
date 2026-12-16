@@ -60,11 +60,16 @@ for m in "$PROC"/*; do
     continue
   fi
   dstdir=${dst%/*}
+  tmp="$dst.nbtmp"
   mkdir -p "$dstdir" 2>/dev/null || true
-  if cp -a "$src" "$dst" 2>/dev/null; then
+  rm -f "$tmp"
+  # Copia atómica en destino: si se corta la energía a mitad de copia,
+  # queda el estado anterior completo o el nuevo, nunca uno truncado.
+  if cp -a "$src" "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null; then
     rm -f "$m"
   else
     rc=1
+    rm -f "$tmp"
     mv "$m" "$DIRTY/" 2>/dev/null || true
   fi
 done
