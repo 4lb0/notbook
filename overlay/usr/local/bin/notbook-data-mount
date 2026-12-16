@@ -1,0 +1,59 @@
+#!/bin/sh
+# Monta el disco de datos (label notbook-data) en /data y restaura el estado
+# volátil en /run/notbook (tmpfs). Uso: notbook-data-mount start|stop
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+find_dev() {
+  for LABEL in notbook-data ereader-data; do
+    command -v findfs >/dev/null 2>&1 && findfs LABEL="$LABEL" 2>/dev/null && return 0
+    command -v blkid >/dev/null 2>&1 && blkid -L "$LABEL" 2>/dev/null && return 0
+    for d in /dev/sd?[0-9] /dev/vd?[0-9] /dev/nvme?n?p? /dev/sd? /dev/vd?; do
+      [ -b "$d" ] || continue
+      blkid "$d" 2>/dev/null | grep -q "LABEL=\"$LABEL\"" && { echo "$d"; return 0; }
+    done
+  done
+  return 1
+}
+
+start() {
+  mkdir -p /run/notbook/progress /run/notbook/covers /data
+  chmod 755 /run/notbook /run/notbook/progress /run/notbook/covers
+  dev=$(find_dev)
+  if [ -n "$dev" ] && ! grep -q ' /data ' /proc/mounts; then
+    mount -t ext4 -o noatime,commit=60 "$dev" /data || echo "notbook-data: fallo mount $dev" >&2
+  fi
+  if grep -q ' /data ' /proc/mounts; then
+    mkdir -p /data/books /data/state
+    cp -a /data/state/. /run/notbook/ 2>/dev/null
+  fi
+  # Semilla de índice/portadas precomputadas en el live (evita hashear y
+  # renderizar portadas en cada arranque si no hay estado persistente).
+  if [ ! -e /run/notbook/index.tsv ] && [ -f /usr/share/notbook/index.tsv ]; then
+    cp /usr/share/notbook/index.tsv /run/notbook/index.tsv
+  fi
+  if [ -d /usr/share/notbook/covers ]; then
+    for f in /usr/share/notbook/covers/*.bmp; do
+      [ -e "$f" ] || continue
+      b=${f##*/}
+      [ -e "/run/notbook/covers/$b" ] || cp "$f" "/run/notbook/covers/$b"
+    done
+  fi
+  # Importar EPUBs de pendrives USB si hay alguno conectado
+  NOTBOOK_IMPORT_BOOT=1 /usr/local/bin/notbook-import-usb >/dev/null 2>&1 || true
+  # WiFi y Bluetooth apagados por defecto (se prenden solo durante sync)
+  /usr/local/bin/notbook-wifi-off 2>/dev/null || true
+  touch /run/notbook-ready
+}
+
+stop() {
+  /usr/local/bin/notbook-flush || true
+  if grep -q ' /data ' /proc/mounts; then
+    umount /data 2>/dev/null || umount -l /data 2>/dev/null || true
+  fi
+  rm -f /run/notbook-ready
+}
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  *) echo "uso: $0 start|stop" >&2; exit 1 ;;
+esac

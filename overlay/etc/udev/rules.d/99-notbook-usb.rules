@@ -1,0 +1,2 @@
+# Importar EPUBs automáticamente al conectar un pendrive USB
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="sd*[0-9]|vd*[0-9]", RUN+="/usr/local/bin/notbook-import-usb"

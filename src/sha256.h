@@ -1,5 +1,5 @@
-#ifndef EREADER_SHA256_H
-#define EREADER_SHA256_H
+#ifndef NOTBOOK_SHA256_H
+#define NOTBOOK_SHA256_H
 
 #include <stddef.h>
 #include <stdint.h>

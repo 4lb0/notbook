@@ -10,6 +10,7 @@ kmod
 util-linux
 e2fsprogs
 rsync
+syslinux
 hdparm
 wpa_supplicant
 iw
@@ -22,4 +23,5 @@ mesa-gbm
 mesa-egl
 font-merriweather
 font-inter
+font-source-sans
 font-dejavu

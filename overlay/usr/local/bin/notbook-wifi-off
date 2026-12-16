@@ -1,0 +1,37 @@
+#!/bin/sh
+# Apaga la radio WiFi y el LED azul al arrancar (b43 queda descargado).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+leds_off() {
+  for led in /sys/class/leds/*; do
+    [ -e "$led" ] || continue
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo none > "$led/trigger" 2>/dev/null || true
+        echo 0 > "$led/brightness" 2>/dev/null || true
+        ;;
+    esac
+  done
+}
+
+# Bloquear por rfkill si ya existe el dispositivo; si no, cargar b43 un
+# instante para que el driver corte la radio por hardware y vuelva a descargarse.
+rfkill block wifi 2>/dev/null || true
+if [ ! -e /dev/rfkill ] || ! ls /sys/class/net/wlan* >/dev/null 2>&1; then
+  modprobe -q b43 2>/dev/null || modprobe -q b43legacy 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 15 ]; do
+    ls /sys/class/net/wlan* >/dev/null 2>&1 && break
+    [ -e /dev/rfkill ] && break
+    sleep 0.2
+    i=$((i + 1))
+  done
+  rfkill block wifi 2>/dev/null || true
+  leds_off
+  sleep 0.3
+  rmmod b43 2>/dev/null || true
+  rmmod b43legacy 2>/dev/null || true
+fi
+rfkill block bluetooth 2>/dev/null || true
+leds_off
+exit 0

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Corre DENTRO del contenedor de build. Crea out/data.img (ext4, label
-# ereader-data) con books/ copiados del proyecto y state/ vacío.
+# notbook-data) con books/ copiados del proyecto y state/ vacío.
 set -euo pipefail
-LIVE=/ereader
+LIVE=/notbook
 OUT=/out
 DATA=/work/data
 IMG=$OUT/data.img
@@ -15,5 +15,5 @@ echo "libros en el disco: $(find "$DATA/books" -type f | wc -l)"
 
 rm -f "$IMG"
 truncate -s "$SIZE" "$IMG"
-mke2fs -q -t ext4 -L ereader-data -m 0 -b 4096 -O ^64bit -d "$DATA" "$IMG"
+mke2fs -q -t ext4 -L notbook-data -m 0 -b 4096 -O ^64bit -d "$DATA" "$IMG"
 ls -lh "$IMG"

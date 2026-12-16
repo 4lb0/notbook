@@ -1,0 +1,90 @@
+#!/bin/sh
+# Utilidades WiFi (b43) para el selector W del lector:
+#   notbook-wifi scan  -> prende WiFi, escanea y lista SSIDs por señal
+#   notbook-wifi off   -> descarga b43 y bloquea WiFi por rfkill
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+IFACE=""
+
+find_iface() {
+  for d in /sys/class/net/wlan* /sys/class/net/wlp*; do
+    if [ -e "$d" ]; then IFACE=${d##*/}; return 0; fi
+  done
+  return 1
+}
+
+wifi_up() {
+  rfkill unblock wifi 2>/dev/null || true
+  rfkill unblock all 2>/dev/null || true
+  modprobe b43 2>/dev/null || modprobe b43legacy 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 40 ]; do
+    find_iface && break
+    sleep 0.5
+    i=$((i + 1))
+  done
+  [ -n "$IFACE" ] || return 1
+  ip link set "$IFACE" up 2>/dev/null || true
+  sleep 1
+  return 0
+}
+
+wifi_down() {
+  find_iface || true
+  if [ -n "$IFACE" ]; then
+    killall wpa_supplicant 2>/dev/null || true
+    killall udhcpc 2>/dev/null || true
+    ip link set "$IFACE" down 2>/dev/null || true
+    sleep 1
+  fi
+  rmmod b43 2>/dev/null || true
+  rmmod b43legacy 2>/dev/null || true
+  rfkill block wifi 2>/dev/null || true
+  for led in /sys/class/leds/*; do
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo none > "$led/trigger" 2>/dev/null || true
+        echo 0 > "$led/brightness" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+scan() {
+  wifi_up || return 1
+  raw=/tmp/notbook-wifi-scan.raw
+  timeout 15 iw dev "$IFACE" scan 2>/dev/null > "$raw" || true
+  if [ ! -s "$raw" ]; then
+    iw dev "$IFACE" scan trigger 2>/dev/null || true
+    sleep 2
+    timeout 10 iw dev "$IFACE" scan dump 2>/dev/null > "$raw" || true
+  fi
+  [ -s "$raw" ] || return 1
+  awk -F': ' '
+    /^BSS / {
+      if (ssid != "" && sig != "") print ssid "\t" sig
+      ssid = ""; sig = ""
+      next
+    }
+    /^[ \t]*signal:/ {
+      s = $2
+      sub(/ dBm.*/, "", s)
+      sub(/ .*/, "", s)
+      sig = s
+      next
+    }
+    /^[ \t]*SSID:/ {
+      s = $0
+      sub(/^[ \t]*SSID:[ \t]*/, "", s)
+      sub(/\r$/, "", s)
+      gsub(/\t/, " ", s)
+      ssid = s
+    }
+    END { if (ssid != "" && sig != "") print ssid "\t" sig }
+  ' "$raw" | sort -t "$(printf '\t')" -k2,2nr | awk -F '\t' '!seen[$1]++ { print $1 }' | head -n 8
+  rm -f "$raw"
+}
+
+case "${1:-}" in
+  scan) scan ;;
+  off) wifi_down ;;
+  *) echo "uso: $0 scan|off" >&2; exit 1 ;;
+esac

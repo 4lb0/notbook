@@ -1,5 +1,5 @@
 /*
- * ereader-evmon — vigila /dev/input/event* para teclas de brillo, botón de
+ * notbook-evmon — vigila /dev/input/event* para teclas de brillo, botón de
  * encendido y switch de tapa (lid). Ejecuta scripts del sistema; no necesita
  * daemon de acpid ni Xorg.
  */
@@ -105,12 +105,12 @@ static void handle_event(Dev *d, const struct input_event *ev) {
         if (closed != d->lid_state) {
             d->lid_state = closed;
             fprintf(stderr, "evmon: lid %s\n", closed ? "cerrada" : "abierta");
-            if (closed) spawn("/usr/local/bin/ereader-power", "lid");
+            if (closed) spawn("/usr/local/bin/notbook-power", "lid");
         }
     } else if (ev->type == EV_KEY && ev->value == 1) {
-        if (ev->code == BRIGHT_DOWN) spawn("/usr/local/bin/ereader-brightness", "-10");
-        else if (ev->code == BRIGHT_UP) spawn("/usr/local/bin/ereader-brightness", "+10");
-        else if (ev->code == KEY_POWER_) spawn("/usr/local/bin/ereader-power", "poweroff");
+        if (ev->code == BRIGHT_DOWN) spawn("/usr/local/bin/notbook-brightness", "-10");
+        else if (ev->code == BRIGHT_UP) spawn("/usr/local/bin/notbook-brightness", "+10");
+        else if (ev->code == KEY_POWER_) spawn("/usr/local/bin/notbook-power", "poweroff");
     }
 }
 

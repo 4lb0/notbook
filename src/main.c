@@ -1,5 +1,5 @@
 /*
- * ereader — lector de EPUB minimalista (Alpine + SDL2 + MuPDF)
+ * notbook — lector de EPUB minimalista (Alpine + SDL2 + MuPDF)
  * v1: biblioteca, búsqueda por título/autor, lectura, progreso por libro,
  *     tema, brillo, sync rsync on-demand, estado en tmpfs + volcado a disco.
  */
@@ -29,23 +29,39 @@
 #define WIN_W 1024
 #define WIN_H 600
 
-#define PAGE_X 56
+/* Barra lateral derecha: estado + atajos */
+#define SIDEBAR_W 132
+#define SIDEBAR_X (WIN_W - SIDEBAR_W - 12)
+
+/* Área de lectura: columna de ~700 px centrada en el espacio a la izquierda
+   de la barra lateral (0 .. SIDEBAR_X-12). */
+#define PAGE_X 84
 #define PAGE_Y 28
-#define CONTENT_W (WIN_W - 2 * PAGE_X)
+#define CONTENT_W 700
 #define CONTENT_H 528
 #define FONT_EM 16.0f
 
 #define BOOKS_DIR "/data/books"
-#define RUN_DIR "/run/ereader"
+#define RUN_DIR "/run/notbook"
 #define PROGRESS_DIR RUN_DIR "/progress"
 #define COVERS_DIR RUN_DIR "/covers"
 #define INDEX_FILE RUN_DIR "/index.tsv"
 #define SETTINGS_FILE RUN_DIR "/settings.json"
 #define LAST_FILE RUN_DIR "/last"
 #define BRIGHTNESS_FILE RUN_DIR "/brightness"
-#define FLUSH_BIN "/usr/local/bin/ereader-flush"
-#define SYNC_BIN "/usr/local/bin/ereader-sync"
-#define DISK_BIN "/usr/local/bin/ereader-disk"
+#define WIFI_FILE RUN_DIR "/wifi.tsv"
+#define FLUSH_BIN "/usr/local/bin/notbook-flush"
+#define SYNC_BIN "/usr/local/bin/notbook-sync"
+#define DISK_BIN "/usr/local/bin/notbook-disk"
+#define WIFI_BIN "/usr/local/bin/notbook-wifi"
+#define IMPORT_BIN "/usr/local/bin/notbook-import-usb"
+#define IMPORT_STAMP RUN_DIR "/usb-imported"
+
+#define MAX_SAVED_WIFI 16
+#define MAX_SCAN_WIFI 8
+
+#define NOTES_DIR "/data/notes"
+#define NOTES_HALF_W 400
 
 #define FLUSH_INTERVAL_MS 30000
 #define BATTERY_POLL_MS 15000
@@ -65,6 +81,9 @@
 #define FONT_MONO_B "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf"
 #define FONT_MONO_I "/usr/share/fonts/dejavu/DejaVuSansMono-Oblique.ttf"
 #define FONT_MONO_BI "/usr/share/fonts/dejavu/DejaVuSansMono-BoldOblique.ttf"
+/* Atajos / textos chicos de la interfaz: Source Sans 3 */
+#define FONT_HINT_R "/usr/share/fonts/source-sans/SourceSans3-Regular.otf"
+#define FONT_HINT_B "/usr/share/fonts/source-sans/SourceSans3-Bold.otf"
 
 #define COVER_W 100
 #define COVER_H 150
@@ -97,8 +116,21 @@ typedef struct {
     char author[512];
 } CacheEnt;
 
+typedef struct {
+    char ssid[65];
+    char psk[65];
+} WifiNet;
+
+#define MAX_OUTLINE 400
+typedef struct {
+    char title[200];
+    int page;
+    int depth;
+} OutlineItem;
+
 enum { MODE_LIBRARY = 0, MODE_READER = 1 };
-enum { MODAL_NONE = 0, MODAL_SYNC, MODAL_NOTICE, MODAL_CONFIRM_POWER };
+enum { MODAL_NONE = 0, MODAL_SYNC, MODAL_NOTICE, MODAL_CONFIRM_POWER,
+       MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_GOTO_PAGE, MODAL_CHAPTERS };
 
 typedef struct {
     SDL_Window *win;
@@ -107,7 +139,7 @@ typedef struct {
     TTF_Font *f_h1, *f_h2, *f_initials;
     fz_context *mctx;
 
-    Theme themes[3];
+    Theme themes[4];
     int theme;
 
     Book *books;
@@ -142,6 +174,46 @@ typedef struct {
     Uint32 last_flush_ms;
     Uint32 next_power_ms;
     int need_redraw;
+
+    /* Estado de energía / WiFi para la barra derecha */
+    int battery_present;
+    int battery_pct;
+    int battery_charging;
+    int wifi_up;
+
+    /* Tipografía del lector (v2: tamaño e interlineado ajustables) */
+    int font_size;
+    int line_height;
+
+    /* Notas en texto plano a media pantalla junto al lector (v2) */
+    int notes_active;
+    char notes[8192];
+    size_t notes_len;
+    size_t notes_cursor;
+
+    /* Ir a página (G) y lista de capítulos (C) */
+    char goto_buf[16];
+    OutlineItem outline[MAX_OUTLINE];
+    int noutline;
+    int outline_sel;
+
+    /* Pre-render de la página siguiente para cambios de página instantáneos */
+    SDL_Texture *next_tex;
+    int next_tex_w, next_tex_h, next_page;
+
+    /* Modo snapshot para preview rápido en Docker (--shot) */
+    int snapshot;
+    /* Importación en caliente desde USB */
+    time_t usb_stamp;
+    int usb_pending;
+
+    WifiNet saved_wifi[MAX_SAVED_WIFI];
+    int nsaved_wifi;
+    char wifi_scan[MAX_SCAN_WIFI][65];
+    int nwifi_scan;
+    int wifi_sel;
+    char wifi_pending_ssid[65];
+    char wifi_pass[65];
 } App;
 
 static volatile sig_atomic_t g_quit = 0;
@@ -384,25 +456,32 @@ static fz_font *load_fallback_font(fz_context *ctx, int script, int language, in
 
 static void init_themes(App *a) {
     a->themes[0] = (Theme){
-        .name = "Papel",
-        .bg = {244, 236, 216, 255}, .panel = {234, 224, 200, 255},
-        .fg = {43, 38, 32, 255}, .muted = {122, 110, 92, 255},
-        .accent = {138, 75, 36, 255}, .border = {207, 190, 158, 255},
-        .sel = {229, 217, 190, 255}
+        .name = "Sepia", /* theme por defecto */
+        .bg = {239, 224, 198, 255}, .panel = {229, 210, 178, 255},
+        .fg = {58, 42, 26, 255}, .muted = {106, 84, 61, 255},
+        .accent = {144, 63, 26, 255}, .border = {203, 178, 139, 255},
+        .sel = {226, 203, 164, 255}
     };
     a->themes[1] = (Theme){
+        .name = "Claro",
+        .bg = {250, 250, 247, 255}, .panel = {239, 239, 234, 255},
+        .fg = {30, 30, 30, 255}, .muted = {95, 95, 91, 255},
+        .accent = {47, 93, 138, 255}, .border = {216, 216, 209, 255},
+        .sel = {229, 234, 240, 255}
+    };
+    a->themes[2] = (Theme){
         .name = "Noche",
         .bg = {27, 27, 29, 255}, .panel = {37, 37, 40, 255},
-        .fg = {216, 211, 199, 255}, .muted = {140, 135, 123, 255},
+        .fg = {216, 211, 199, 255}, .muted = {160, 154, 141, 255},
         .accent = {217, 164, 65, 255}, .border = {58, 58, 63, 255},
         .sel = {48, 48, 53, 255}
     };
-    a->themes[2] = (Theme){
-        .name = "Claro",
-        .bg = {250, 250, 247, 255}, .panel = {239, 239, 234, 255},
-        .fg = {30, 30, 30, 255}, .muted = {106, 106, 106, 255},
-        .accent = {47, 93, 138, 255}, .border = {216, 216, 209, 255},
-        .sel = {229, 234, 240, 255}
+    a->themes[3] = (Theme){
+        .name = "Ámbar",
+        .bg = {43, 30, 16, 255}, .panel = {56, 40, 21, 255},
+        .fg = {242, 227, 198, 255}, .muted = {196, 170, 132, 255},
+        .accent = {240, 178, 74, 255}, .border = {81, 60, 34, 255},
+        .sel = {70, 51, 28, 255}
     };
 }
 
@@ -476,25 +555,93 @@ static void ellipsize(TTF_Font *f, const char *s, int maxw, char *out, size_t ou
     snprintf(out, outsz, "…");
 }
 
+/* Caché de texturas de texto: evita re-renderizar glifos y crear/destruir
+   texturas en cada frame (clave para que la UI sea fluida en el N270). */
+#define TCACHE_SLOTS 512
+#define TCACHE_RESET_AT 420
+typedef struct {
+    int used;
+    unsigned hash;
+    TTF_Font *font;
+    Uint8 r, g, b, a;
+    char *text;
+    SDL_Texture *tex;
+    int w, h;
+} TextCacheEnt;
+static TextCacheEnt g_tcache[TCACHE_SLOTS];
+static int g_tcache_used = 0;
+
+static void text_cache_clear(void) {
+    for (int i = 0; i < TCACHE_SLOTS; i++) {
+        if (!g_tcache[i].used) continue;
+        if (g_tcache[i].tex) SDL_DestroyTexture(g_tcache[i].tex);
+        free(g_tcache[i].text);
+        memset(&g_tcache[i], 0, sizeof g_tcache[i]);
+    }
+    g_tcache_used = 0;
+}
+
+static SDL_Texture *text_cache_get(App *a, TTF_Font *font, const char *s, SDL_Color c,
+                                   int *out_w, int *out_h) {
+    unsigned h = 2166136261u;
+    const unsigned char *p = (const unsigned char *)s;
+    unsigned fbits = (unsigned)(uintptr_t)font;
+    h = (h ^ fbits) * 16777619u;
+    h = (h ^ fbits >> 8) * 16777619u;
+    h = (h ^ ((unsigned)c.r << 24 | (unsigned)c.g << 16 | (unsigned)c.b << 8 | c.a)) * 16777619u;
+    while (*p) { h ^= *p++; h *= 16777619u; }
+    unsigned idx = h & (TCACHE_SLOTS - 1);
+    while (g_tcache[idx].used) {
+        TextCacheEnt *e = &g_tcache[idx];
+        if (e->hash == h && e->font == font && e->r == c.r && e->g == c.g &&
+            e->b == c.b && e->a == c.a && strcmp(e->text, s) == 0) {
+            *out_w = e->w;
+            *out_h = e->h;
+            return e->tex;
+        }
+        idx = (idx + 1) & (TCACHE_SLOTS - 1);
+        if (idx == (h & (TCACHE_SLOTS - 1))) break;
+    }
+    if (g_tcache_used >= TCACHE_RESET_AT) {
+        text_cache_clear();
+        idx = h & (TCACHE_SLOTS - 1);
+    }
+    SDL_Surface *surf = TTF_RenderUTF8_Blended(font, s, c);
+    if (!surf) return NULL;
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(a->ren, surf);
+    int w = surf->w, hh = surf->h;
+    SDL_FreeSurface(surf);
+    if (!tex) return NULL;
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    while (g_tcache[idx].used) idx = (idx + 1) & (TCACHE_SLOTS - 1);
+    TextCacheEnt *e = &g_tcache[idx];
+    e->used = 1;
+    e->hash = h;
+    e->font = font;
+    e->r = c.r; e->g = c.g; e->b = c.b; e->a = c.a;
+    e->text = strdup(s);
+    e->tex = tex;
+    e->w = w; e->h = hh;
+    g_tcache_used++;
+    *out_w = w;
+    *out_h = hh;
+    return tex;
+}
+
 /* align: 0 izq, 1 centro, 2 der */
 static void draw_text(App *a, TTF_Font *font, const char *s, SDL_Color c, int x, int y, int maxw, int align) {
     if (!s || !*s || !font) return;
     char clipped[1200];
     if (maxw > 0) ellipsize(font, s, maxw, clipped, sizeof clipped);
     else snprintf(clipped, sizeof clipped, "%s", s);
-    SDL_Surface *surf = TTF_RenderUTF8_Blended(font, clipped, c);
-    if (!surf) return;
-    SDL_Texture *tex = SDL_CreateTextureFromSurface(a->ren, surf);
-    int w = surf->w, h = surf->h;
-    SDL_FreeSurface(surf);
+    int w = 0, h = 0;
+    SDL_Texture *tex = text_cache_get(a, font, clipped, c, &w, &h);
     if (!tex) return;
     int dx = x;
     if (align == 1) dx = x - w / 2;
     else if (align == 2) dx = x - w;
     SDL_Rect dst = {dx, y, w, h};
-    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
     SDL_RenderCopy(a->ren, tex, NULL, &dst);
-    SDL_DestroyTexture(tex);
 }
 
 static void draw_wrapped(App *a, TTF_Font *font, const char *text, SDL_Color c,
@@ -607,15 +754,121 @@ static int ac_is_online(void) {
     return online;
 }
 
-static void update_power_state(App *a, int force) {
-    int ac = ac_is_online();
-    if (force || ac != a->ac_state) {
-        a->ac_state = ac;
-        char cmd[160];
-        snprintf(cmd, sizeof cmd, DISK_BIN " %s >/dev/null 2>&1", ac ? "on" : "off");
-        if (system(cmd) != -1) { /* hdparm puede no existir en QEMU */ }
-        logmsg("alimentación: %s", ac ? "AC (disco siempre activo)" : "batería");
+static void battery_read(App *a) {
+    int present = 0, pct = 0, charging = 0;
+    glob_t g;
+    if (glob("/sys/class/power_supply/BAT*", 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            char path[512], status[64] = "";
+            snprintf(path, sizeof path, "%s/capacity", g.gl_pathv[i]);
+            int cap = read_int_file(path, -1);
+            if (cap < 0) {
+                snprintf(path, sizeof path, "%s/energy_now", g.gl_pathv[i]);
+                long long now = 0, full = 0;
+                if (read_file(path, status, sizeof status) > 0) now = atoll(status);
+                snprintf(path, sizeof path, "%s/energy_full", g.gl_pathv[i]);
+                if (read_file(path, status, sizeof status) > 0) full = atoll(status);
+                if (now > 0 && full > 0) cap = (int)(now * 100 / full);
+            }
+            snprintf(path, sizeof path, "%s/status", g.gl_pathv[i]);
+            read_trimmed(path, status, sizeof status);
+            if (cap >= 0) {
+                present = 1;
+                pct = cap > 100 ? 100 : cap;
+                if (strcasecmp(status, "Charging") == 0 || strcasecmp(status, "Full") == 0)
+                    charging = 1;
+                break;
+            }
+        }
+        globfree(&g);
     }
+    a->battery_present = present;
+    a->battery_pct = pct;
+    a->battery_charging = charging;
+}
+
+static int wifi_is_active(void) {
+    glob_t g;
+    int active = 0;
+    if (glob("/sys/class/net/wlan*", 0, NULL, &g) == 0) {
+        active = g.gl_pathc > 0;
+        globfree(&g);
+    }
+    if (!active && glob("/sys/class/net/wlp*", 0, NULL, &g) == 0) {
+        active = g.gl_pathc > 0;
+        globfree(&g);
+    }
+    return active;
+}
+
+static void update_power_state(App *a, int force) {
+    int mains = ac_is_online();
+    battery_read(a);
+    int plugged = mains || a->battery_charging;
+    int wifi = wifi_is_active();
+    if (force || plugged != a->ac_state) {
+        a->ac_state = plugged;
+        char cmd[160];
+        snprintf(cmd, sizeof cmd, DISK_BIN " %s >/dev/null 2>&1", plugged ? "on" : "off");
+        if (system(cmd) != -1) { /* hdparm puede no existir en QEMU */ }
+        logmsg("alimentación: %s", plugged ? "AC (disco siempre activo)" : "batería");
+    }
+    if (force || wifi != a->wifi_up)
+        a->wifi_up = wifi;
+    a->need_redraw = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* WiFi: redes guardadas y escaneo                                     */
+/* ------------------------------------------------------------------ */
+
+static int wifi_saved_index(App *a, const char *ssid) {
+    for (int i = 0; i < a->nsaved_wifi; i++)
+        if (strcmp(a->saved_wifi[i].ssid, ssid) == 0) return i;
+    return -1;
+}
+
+static void load_saved_wifi(App *a) {
+    a->nsaved_wifi = 0;
+    char buf[4096];
+    if (read_file(WIFI_FILE, buf, sizeof buf) <= 0) return;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        char *psk = tab + 1;
+        char *cr = strchr(psk, '\r');
+        if (cr) *cr = 0;
+        if (!line[0] || a->nsaved_wifi >= MAX_SAVED_WIFI) continue;
+        WifiNet *w = &a->saved_wifi[a->nsaved_wifi++];
+        snprintf(w->ssid, sizeof w->ssid, "%s", line);
+        snprintf(w->psk, sizeof w->psk, "%s", psk);
+    }
+}
+
+static void write_saved_wifi(App *a) {
+    char buf[MAX_SAVED_WIFI * 140 + 16];
+    size_t off = 0;
+    for (int i = 0; i < a->nsaved_wifi; i++) {
+        off += (size_t)snprintf(buf + off, sizeof buf - off, "%s\t%s\n",
+                                a->saved_wifi[i].ssid, a->saved_wifi[i].psk);
+        if (off >= sizeof buf - 140) break;
+    }
+    write_atomic(WIFI_FILE, buf, off);
+    a->dirty = 1;
+}
+
+static void wifi_save_net(App *a, const char *ssid, const char *psk) {
+    if (!ssid || !ssid[0]) return;
+    int idx = wifi_saved_index(a, ssid);
+    if (idx < 0) {
+        if (a->nsaved_wifi >= MAX_SAVED_WIFI) idx = MAX_SAVED_WIFI - 1;
+        else idx = a->nsaved_wifi++;
+        snprintf(a->saved_wifi[idx].ssid, sizeof a->saved_wifi[idx].ssid, "%s", ssid);
+    }
+    snprintf(a->saved_wifi[idx].psk, sizeof a->saved_wifi[idx].psk, "%s", psk ? psk : "");
+    write_saved_wifi(a);
 }
 
 /* ------------------------------------------------------------------ */
@@ -641,8 +894,9 @@ static void load_progress(Book *b) {
 }
 
 static void save_settings(App *a) {
-    char buf[128];
-    int n = snprintf(buf, sizeof buf, "{\"theme\":%d}\n", a->theme);
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "{\"theme\":%d,\"font_size\":%d,\"line_height\":%d}\n",
+                     a->theme, a->font_size, a->line_height);
     write_atomic(SETTINGS_FILE, buf, n);
     a->dirty = 1;
 }
@@ -650,9 +904,15 @@ static void save_settings(App *a) {
 static void load_settings(App *a) {
     char buf[256];
     a->theme = 0;
+    a->font_size = 18;
+    a->line_height = 175;
     if (read_file(SETTINGS_FILE, buf, sizeof buf) > 0) {
         long long v = 0;
-        if (parse_json_long(buf, "theme", &v) == 0 && v >= 0 && v < 3) a->theme = (int)v;
+        if (parse_json_long(buf, "theme", &v) == 0 && v >= 0 && v < 4) a->theme = (int)v;
+        if (parse_json_long(buf, "font_size", &v) == 0 && v >= 10 && v <= 28)
+            a->font_size = (int)v;
+        if (parse_json_long(buf, "line_height", &v) == 0 && v >= 120 && v <= 200)
+            a->line_height = (int)v;
     }
     a->brightness = brightness_get();
     if (read_file(LAST_FILE, a->last_id, sizeof a->last_id) <= 0) a->last_id[0] = 0;
@@ -1036,8 +1296,13 @@ static void build_css(App *a, char *css, size_t sz) {
              "* { font-family: Merriweather !important; "
              "color: #%02x%02x%02x !important; "
              "background-color: transparent !important; } "
-             "body { background-color: #%02x%02x%02x !important; line-height: 1.5; }",
-             t->fg.r, t->fg.g, t->fg.b, t->bg.r, t->bg.g, t->bg.b);
+             "body { background-color: #%02x%02x%02x !important; line-height: %.2f !important; }",
+             t->fg.r, t->fg.g, t->fg.b, t->bg.r, t->bg.g, t->bg.b,
+             (double)a->line_height / 100.0);
+}
+
+static int reader_layout_w(App *a) {
+    return a->notes_active ? NOTES_HALF_W : CONTENT_W;
 }
 
 static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
@@ -1051,7 +1316,7 @@ static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
         doc = fz_open_document(ctx, b->path);
         if (fz_needs_password(ctx, doc)) fz_throw(ctx, FZ_ERROR_GENERIC, "documento protegido");
         fz_style_document(ctx, doc, 1, css);
-        fz_layout_document(ctx, doc, CONTENT_W, CONTENT_H, FONT_EM);
+        fz_layout_document(ctx, doc, reader_layout_w(a), CONTENT_H, (float)a->font_size);
     } fz_catch(ctx) {
         snprintf(err, errsz, "%s", fz_caught_message(ctx));
         if (doc) { fz_drop_document(ctx, doc); doc = NULL; }
@@ -1061,37 +1326,68 @@ static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
 
 static void close_reader_doc(App *a) {
     if (a->page_tex) { SDL_DestroyTexture(a->page_tex); a->page_tex = NULL; }
+    if (a->next_tex) { SDL_DestroyTexture(a->next_tex); a->next_tex = NULL; }
     a->page_tex_w = a->page_tex_h = 0;
+    a->next_tex_w = a->next_tex_h = 0;
+    a->next_page = -1;
     if (a->doc) { fz_drop_document(a->mctx, a->doc); a->doc = NULL; }
 }
 
-static int render_reader_page(App *a) {
+static int render_page_texture(App *a, int page, SDL_Texture **out, int *out_w, int *out_h) {
     if (!a->doc) return -1;
     fz_context *ctx = a->mctx;
     fz_pixmap *pix = NULL;
+    SDL_Texture *tex = NULL;
     fz_var(pix);
-    int ok = 0;
+    int ok = -1;
     fz_try(ctx) {
-        pix = fz_new_pixmap_from_page_number(ctx, a->doc, a->page, fz_identity, fz_device_rgb(ctx), 0);
-        if (!a->page_tex || a->page_tex_w != pix->w || a->page_tex_h != pix->h) {
-            if (a->page_tex) SDL_DestroyTexture(a->page_tex);
-            a->page_tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24,
-                                            SDL_TEXTUREACCESS_STREAMING, pix->w, pix->h);
-            a->page_tex_w = pix->w;
-            a->page_tex_h = pix->h;
-            if (a->page_tex) SDL_SetTextureBlendMode(a->page_tex, SDL_BLENDMODE_NONE);
-        }
-        if (a->page_tex) {
-            SDL_UpdateTexture(a->page_tex, NULL, pix->samples, pix->stride);
+        pix = fz_new_pixmap_from_page_number(ctx, a->doc, page, fz_identity, fz_device_rgb(ctx), 0);
+        tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24,
+                                SDL_TEXTUREACCESS_STREAMING, pix->w, pix->h);
+        if (tex) {
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+            SDL_UpdateTexture(tex, NULL, pix->samples, pix->stride);
+            *out = tex;
+            *out_w = pix->w;
+            *out_h = pix->h;
             ok = 0;
         }
     } fz_always(ctx) {
         if (pix) fz_drop_pixmap(ctx, pix);
     } fz_catch(ctx) {
-        logmsg("error render página %d: %s", a->page + 1, fz_caught_message(ctx));
-        ok = -1;
+        logmsg("error render página %d: %s", page + 1, fz_caught_message(ctx));
     }
+    if (ok != 0 && tex) SDL_DestroyTexture(tex);
     return ok;
+}
+
+static int render_reader_page(App *a) {
+    if (!a->doc) return -1;
+    if (a->next_tex) { SDL_DestroyTexture(a->next_tex); a->next_tex = NULL; }
+    a->next_page = -1;
+    SDL_Texture *tex = NULL;
+    int tw = 0, th = 0;
+    if (render_page_texture(a, a->page, &tex, &tw, &th) != 0) return -1;
+    if (a->page_tex) SDL_DestroyTexture(a->page_tex);
+    a->page_tex = tex;
+    a->page_tex_w = tw;
+    a->page_tex_h = th;
+    return 0;
+}
+
+static void prefetch_next_page(App *a) {
+    if (a->mode != MODE_READER || !a->doc || a->notes_active) return;
+    if (a->next_tex) return;
+    int p = a->page + 1;
+    if (p >= a->total) return;
+    SDL_Texture *tex = NULL;
+    int tw = 0, th = 0;
+    if (render_page_texture(a, p, &tex, &tw, &th) == 0) {
+        a->next_tex = tex;
+        a->next_tex_w = tw;
+        a->next_tex_h = th;
+        a->next_page = p;
+    }
 }
 
 static void show_notice(App *a, const char *title, const char *body) {
@@ -1101,6 +1397,67 @@ static void show_notice(App *a, const char *title, const char *body) {
     a->modal = MODAL_NOTICE;
     a->osd[0] = 0;
     a->need_redraw = 1;
+}
+
+static void wifi_scan_and_show(App *a) {
+    snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
+    snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
+    a->modal = MODAL_SYNC;
+    a->osd[0] = 0;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "%s scan > %s/wifi-scan.txt 2>/dev/null", WIFI_BIN, RUN_DIR);
+    int st = system(cmd);
+    (void)st;
+    load_saved_wifi(a);
+    a->nwifi_scan = 0;
+    a->wifi_sel = 0;
+    size_t len = 0;
+    char *buf = read_whole_file(RUN_DIR "/wifi-scan.txt", &len);
+    if (buf) {
+        char *save = NULL;
+        for (char *line = strtok_r(buf, "\n", &save); line && a->nwifi_scan < MAX_SCAN_WIFI;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *cr = strchr(line, '\r');
+            if (cr) *cr = 0;
+            if (!line[0]) continue;
+            int dup = 0;
+            for (int i = 0; i < a->nwifi_scan; i++)
+                if (strcmp(a->wifi_scan[i], line) == 0) { dup = 1; break; }
+            if (dup) continue;
+            snprintf(a->wifi_scan[a->nwifi_scan++], sizeof a->wifi_scan[0], "%s", line);
+        }
+        free(buf);
+    }
+    update_power_state(a, 1);
+    if (a->nwifi_scan == 0) {
+        char oc[256];
+        snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
+        if (system(oc) != -1) { /* apagar WiFi tras escaneo fallido */ }
+        update_power_state(a, 1);
+        show_notice(a, "Redes WiFi",
+                    "No se encontraron redes. Verificá que el WiFi esté disponible y reintentá con W.");
+    } else {
+        a->modal = MODAL_WIFI_LIST;
+        a->need_redraw = 1;
+    }
+}
+
+static void wifi_modal_close(App *a, int save_and_connect_hint) {
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "%s off >/dev/null 2>&1", WIFI_BIN);
+    if (system(cmd) != -1) { /* apagar WiFi al cerrar el selector */ }
+    a->modal = MODAL_NONE;
+    update_power_state(a, 1);
+    if (save_and_connect_hint) {
+        show_notice(a, "WiFi guardada",
+                    "La red se guardó. Se conectará automáticamente al sincronizar con S.");
+    } else {
+        a->need_redraw = 1;
+    }
 }
 
 static void open_book(App *a, int book_index) {
@@ -1153,10 +1510,228 @@ static void open_book(App *a, int book_index) {
     a->need_redraw = 1;
 }
 
+static void reader_goto(App *a, int page) {
+    if (!a->doc || a->total <= 0) return;
+    if (page < 0) page = 0;
+    if (page >= a->total) page = a->total - 1;
+    if (page == a->page) return;
+    a->page = page;
+    render_reader_page(a);
+    save_progress(a);
+    a->need_redraw = 1;
+}
+
+static void flatten_outline(App *a, fz_outline *o, int depth) {
+    for (; o && a->noutline < MAX_OUTLINE; o = o->next) {
+        if (o->title && o->title[0]) {
+            OutlineItem *it = &a->outline[a->noutline++];
+            snprintf(it->title, sizeof it->title, "%s", o->title);
+            collapse_spaces(it->title);
+            int pg = -1;
+            fz_try(a->mctx) {
+                /* En EPUB el campo page del outline viene sin resolver (-1,-1):
+                   hay que resolver el uri/anchor con fz_resolve_link. */
+                if (o->uri && o->uri[0]) {
+                    float x = 0, y = 0;
+                    fz_location loc = fz_resolve_link(a->mctx, a->doc, o->uri, &x, &y);
+                    pg = fz_page_number_from_location(a->mctx, a->doc, loc);
+                }
+                if (pg < 0 && o->page.chapter >= 0)
+                    pg = fz_page_number_from_location(a->mctx, a->doc, o->page);
+            } fz_catch(a->mctx) {
+                if (pg < 0) pg = 0;
+            }
+            if (pg < 0) pg = 0;
+            it->page = pg;
+            it->depth = depth;
+        }
+        if (o->down) flatten_outline(a, o->down, depth + 1);
+    }
+}
+
+static void open_chapter_list(App *a) {
+    if (!a->doc || a->mode != MODE_READER) return;
+    a->noutline = 0;
+    a->outline_sel = 0;
+    fz_outline *outline = NULL;
+    fz_try(a->mctx) {
+        outline = fz_load_outline(a->mctx, a->doc);
+    } fz_catch(a->mctx) {
+        outline = NULL;
+    }
+    if (!outline) {
+        show_notice(a, "Capítulos", "Este libro no tiene una lista de capítulos.");
+        return;
+    }
+    flatten_outline(a, outline, 0);
+    fz_drop_outline(a->mctx, outline);
+    if (a->noutline == 0) {
+        show_notice(a, "Capítulos", "Este libro no tiene una lista de capítulos.");
+        return;
+    }
+    int best = 0;
+    for (int i = 0; i < a->noutline; i++)
+        if (a->outline[i].page <= a->page) best = i;
+    a->outline_sel = best;
+    a->modal = MODAL_CHAPTERS;
+    a->need_redraw = 1;
+}
+
+static void open_goto_page(App *a) {
+    if (!a->doc || a->mode != MODE_READER) return;
+    a->goto_buf[0] = 0;
+    a->modal = MODAL_GOTO_PAGE;
+    a->need_redraw = 1;
+}
+
+static void goto_page_confirm(App *a) {
+    if (!a->goto_buf[0]) { a->modal = MODAL_NONE; a->need_redraw = 1; return; }
+    int n = atoi(a->goto_buf);
+    a->modal = MODAL_NONE;
+    reader_goto(a, n - 1);
+    a->need_redraw = 1;
+}
+
+static void reader_relayout(App *a) {
+    if (a->mode != MODE_READER || !a->doc) return;
+    int idx = a->cur_book;
+    save_progress(a);
+    close_reader_doc(a);
+    open_book(a, idx);
+}
+
+/* --- Notas en texto plano (v2), a media pantalla con el lector --- */
+
+static void note_path(App *a, char *out, size_t sz) {
+    if (a->cur_book >= 0 && a->cur_book < a->nbooks)
+        snprintf(out, sz, "%s/%s.txt", NOTES_DIR, a->books[a->cur_book].id);
+    else
+        snprintf(out, sz, "%s/general.txt", NOTES_DIR);
+}
+
+static void notes_load(App *a) {
+    char path[1200];
+    mkdir(NOTES_DIR, 0755);
+    note_path(a, path, sizeof path);
+    int n = read_file(path, a->notes, sizeof a->notes);
+    if (n < 0) n = 0;
+    a->notes_len = (size_t)n;
+    a->notes_cursor = a->notes_len;
+}
+
+static void notes_save(App *a) {
+    char path[1200];
+    mkdir(NOTES_DIR, 0755);
+    note_path(a, path, sizeof path);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(a->notes, 1, a->notes_len, f);
+    fclose(f);
+    a->dirty = 1;
+}
+
+static void toggle_notes(App *a) {
+    if (a->mode != MODE_READER) return;
+    if (!a->notes_active) {
+        if (a->cur_book < 0 || !a->doc) return;
+        save_progress(a);
+        close_reader_doc(a);
+        a->notes_active = 1;
+        notes_load(a);
+        int idx = a->cur_book;
+        open_book(a, idx);
+    } else {
+        notes_save(a);
+        int idx = a->cur_book;
+        save_progress(a);
+        close_reader_doc(a);
+        a->notes_active = 0;
+        open_book(a, idx);
+    }
+    a->need_redraw = 1;
+}
+
+static void notes_insert(App *a, const char *s, size_t add) {
+    if (add == 0) return;
+    if (a->notes_len + add >= sizeof(a->notes) - 1) return;
+    memmove(a->notes + a->notes_cursor + add, a->notes + a->notes_cursor,
+            a->notes_len - a->notes_cursor + 1);
+    memcpy(a->notes + a->notes_cursor, s, add);
+    a->notes_len += add;
+    a->notes_cursor += add;
+    notes_save(a);
+    a->need_redraw = 1;
+}
+
+static void notes_backspace(App *a) {
+    if (a->notes_cursor == 0) return;
+    size_t p = a->notes_cursor - 1;
+    while (p > 0 && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p--;
+    size_t remove = a->notes_cursor - p;
+    memmove(a->notes + p, a->notes + a->notes_cursor,
+            a->notes_len - a->notes_cursor + 1);
+    a->notes_len -= remove;
+    a->notes_cursor = p;
+    notes_save(a);
+    a->need_redraw = 1;
+}
+
+static void notes_move_cursor(App *a, int dir) {
+    if (dir < 0) {
+        if (a->notes_cursor == 0) return;
+        size_t p = a->notes_cursor - 1;
+        while (p > 0 && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p--;
+        a->notes_cursor = p;
+    } else {
+        if (a->notes_cursor >= a->notes_len) return;
+        size_t p = a->notes_cursor + 1;
+        while (p < a->notes_len && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p++;
+        a->notes_cursor = p;
+    }
+    a->need_redraw = 1;
+}
+
+static void adjust_font_size(App *a, int delta) {
+    int ns = a->font_size + delta;
+    if (ns < 10) ns = 10;
+    if (ns > 28) ns = 28;
+    if (ns == a->font_size) {
+        show_osd(a, "Texto %d", a->font_size);
+        return;
+    }
+    a->font_size = ns;
+    save_settings(a);
+    reader_relayout(a);
+    show_osd(a, "Texto %d", a->font_size);
+}
+
+static void cycle_line_height(App *a) {
+    static const int steps[] = { 130, 145, 160, 175 };
+    int n = (int)(sizeof(steps) / sizeof(steps[0]));
+    int next = steps[0];
+    for (int i = 0; i < n; i++) {
+        if (steps[i] == a->line_height) { next = steps[(i + 1) % n]; break; }
+    }
+    a->line_height = next;
+    save_settings(a);
+    reader_relayout(a);
+    show_osd(a, "Interlineado %.2f", (double)a->line_height / 100.0);
+}
+
 static void reader_next(App *a) {
     if (!a->doc || a->page >= a->total - 1) return;
-    a->page++;
-    render_reader_page(a);
+    if (a->next_tex && a->next_page == a->page + 1 && !a->notes_active) {
+        if (a->page_tex) SDL_DestroyTexture(a->page_tex);
+        a->page_tex = a->next_tex;
+        a->page_tex_w = a->next_tex_w;
+        a->page_tex_h = a->next_tex_h;
+        a->next_tex = NULL;
+        a->next_page = -1;
+        a->page++;
+    } else {
+        a->page++;
+        render_reader_page(a);
+    }
     save_progress(a);
     a->need_redraw = 1;
 }
@@ -1185,12 +1760,12 @@ static void toggle_theme(App *a) {
         int idx = a->cur_book;
         save_progress(a);
         close_reader_doc(a);
-        a->theme = (a->theme + 1) % 3;
+        a->theme = (a->theme + 1) % 4;
         save_settings(a);
         open_book(a, idx);
         if (a->mode == MODE_READER) show_osd(a, "Tema: %s", a->themes[a->theme].name);
     } else {
-        a->theme = (a->theme + 1) % 3;
+        a->theme = (a->theme + 1) % 4;
         save_settings(a);
         show_osd(a, "Tema: %s", a->themes[a->theme].name);
     }
@@ -1217,6 +1792,7 @@ static void modal_confirm_power(App *a) {
 }
 
 static void do_poweroff(App *a) {
+    if (a->notes_active) notes_save(a);
     if (a->mode == MODE_READER && a->doc) save_progress(a);
     flush_now(a);
     sync();
@@ -1240,7 +1816,7 @@ static void trigger_sync(App *a) {
     draw_current(a);
     SDL_RenderPresent(a->ren);
 
-    int st = system(SYNC_BIN " >/tmp/ereader-sync.log 2>&1");
+    int st = system(SYNC_BIN " >/tmp/notbook-sync.log 2>&1");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     rescan_library(a, keep_id[0] ? keep_id : a->last_id);
     int added = a->nbooks - before;
@@ -1250,7 +1826,7 @@ static void trigger_sync(App *a) {
                  "Biblioteca actualizada: %d libros (%+d nuevos).", a->nbooks, added);
     } else {
         snprintf(a->modal_body, sizeof a->modal_body,
-                 "No se pudo sincronizar. Revisá el WiFi y /etc/ereader/sync.conf.");
+                 "No se pudo sincronizar. Configurá el WiFi con W o revisá /etc/notbook/sync.conf.");
     }
     (void)body;
     snprintf(a->modal_title, sizeof a->modal_title, "Actualizar biblioteca");
@@ -1264,6 +1840,8 @@ static void trigger_sync(App *a) {
 
 static void suspend_now(App *a, const char *reason) {
     a->suspending = 1;
+    if (a->notes_active) notes_save(a);
+    if (a->mode == MODE_READER && a->doc) save_progress(a);
     snprintf(a->modal_title, sizeof a->modal_title, "Batería baja");
     snprintf(a->modal_body, sizeof a->modal_body, "%s. Guardando estado y suspendiendo…", reason);
     snprintf(a->modal_hint, sizeof a->modal_hint, "Se reanuda con una tecla");
@@ -1315,6 +1893,118 @@ static void draw_modal(App *a) {
     set_color(a->ren, (SDL_Color){0, 0, 0, 255}, a->modal == MODAL_SYNC ? 190 : 150);
     SDL_Rect full = {0, 0, WIN_W, WIN_H};
     SDL_RenderFillRect(a->ren, &full);
+
+    if (a->modal == MODAL_WIFI_LIST) {
+        int w = 640, h = 150 + a->nwifi_scan * 38;
+        if (h > 540) h = 540;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Redes WiFi", t->fg, x + 50, y + 22, w - 90, 0);
+        draw_text(a, a->f_small, "Elegí una red para guardarla (se conecta sola al sincronizar)",
+                  t->muted, x + 34, y + 66, w - 68, 0);
+        int row_y = y + 96;
+        for (int i = 0; i < a->nwifi_scan; i++) {
+            int ry = row_y + i * 38;
+            int selected = i == a->wifi_sel;
+            if (selected)
+                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+            draw_text(a, selected ? a->f_ui_b : a->f_ui, a->wifi_scan[i], t->fg,
+                      x + 42, ry + 5, w - 190, 0);
+            if (wifi_saved_index(a, a->wifi_scan[i]) >= 0)
+                draw_text(a, a->f_small, "guardada", t->accent,
+                          x + w - 40, ry + 8, 110, 2);
+        }
+        draw_text(a, a->f_small, "↑↓ Elegir   Enter Aceptar   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+        return;
+    }
+
+    if (a->modal == MODAL_WIFI_PASS) {
+        int w = 640, h = 250;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Contraseña WiFi", t->fg, x + 50, y + 22, w - 90, 0);
+        char netline[128];
+        snprintf(netline, sizeof netline, "Red: %s", a->wifi_pending_ssid);
+        draw_text(a, a->f_ui, netline, t->muted, x + 34, y + 72, w - 68, 0);
+        int bx = x + 34, by = y + 108, bw = w - 68, bh = 42;
+        fill_round_rect(a->ren, bx, by, bw, bh, 10, t->bg, 255);
+        draw_outline_round(a->ren, bx, by, bw, bh, 10, t->accent, 255);
+        if (a->wifi_pass[0]) {
+            char masked[140] = "";
+            size_t n = strlen(a->wifi_pass);
+            if (n > 60) n = 60;
+            for (size_t i = 0; i < n; i++) masked[i] = '*';
+            masked[n] = '_';
+            masked[n + 1] = 0;
+            draw_text(a, a->f_ui, masked, t->fg, bx + 14, by + 9, bw - 28, 0);
+        } else {
+            draw_text(a, a->f_small, "Escribí la contraseña (Enter vacío = red abierta)",
+                      t->muted, bx + 14, by + 12, bw - 28, 0);
+        }
+        draw_text(a, a->f_small, "Enter Guardar   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+        return;
+    }
+
+    if (a->modal == MODAL_GOTO_PAGE) {
+        int w = 480, h = 214;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Ir a página", t->fg, x + 50, y + 22, w - 90, 0);
+        char line[128];
+        snprintf(line, sizeof line, "Número de página (1 – %d)", a->total);
+        draw_text(a, a->f_small, line, t->muted, x + 34, y + 72, w - 68, 0);
+        int bx = x + 34, by = y + 98, bw = w - 68, bh = 42;
+        fill_round_rect(a->ren, bx, by, bw, bh, 10, t->bg, 255);
+        draw_outline_round(a->ren, bx, by, bw, bh, 10, t->accent, 255);
+        char shown[32];
+        snprintf(shown, sizeof shown, "%s_", a->goto_buf);
+        draw_text(a, a->f_ui, shown, t->fg, bx + 14, by + 9, bw - 28, 0);
+        draw_text(a, a->f_small, "Enter Ir   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+        return;
+    }
+
+    if (a->modal == MODAL_CHAPTERS) {
+        int w = 720, h = 500;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 24, 5, 28, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Capítulos", t->fg, x + 50, y + 18, w - 90, 0);
+        int rows = 11;
+        int row_h = 31;
+        int list_y = y + 64;
+        int first = 0;
+        if (a->outline_sel >= rows / 2) first = a->outline_sel - rows / 2;
+        if (first > a->noutline - rows) first = a->noutline - rows;
+        if (first < 0) first = 0;
+        for (int i = first; i < a->noutline && i < first + rows; i++) {
+            OutlineItem *it = &a->outline[i];
+            int ry = list_y + (i - first) * row_h;
+            int sel = (i == a->outline_sel);
+            if (sel)
+                fill_round_rect(a->ren, x + 22, ry, w - 44, 26, 7, t->sel, 255);
+            int ind = it->depth * 14;
+            if (ind > 42) ind = 42;
+            draw_text(a, sel ? a->f_ui_b : a->f_ui, it->title, t->fg,
+                      x + 38 + ind, ry + 3, w - 180 - ind, 0);
+            char pg[32];
+            snprintf(pg, sizeof pg, "%d", it->page + 1);
+            draw_text(a, a->f_small, pg, t->muted, x + w - 34, ry + 6, 50, 2);
+        }
+        draw_text(a, a->f_small, "↑↓ Elegir   Enter Ir al capítulo   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 34, w - 60, 1);
+        return;
+    }
+
     int w = 700, h = 216;
     int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
     fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
@@ -1330,48 +2020,48 @@ static void draw_library(App *a) {
     set_color(a->ren, t->bg, 255);
     SDL_RenderClear(a->ren);
 
-    draw_text(a, a->f_h1, "Biblioteca", t->fg, 48, 16, 0, 0);
-    fill_round_rect(a->ren, 48, 62, 46, 4, 2, t->accent, 255);
+    draw_text(a, a->f_h1, "Biblioteca", t->fg, 20, 16, 0, 0);
+    fill_round_rect(a->ren, 20, 62, 46, 4, 2, t->accent, 255);
     char count[128];
     if (a->query[0])
         snprintf(count, sizeof count, "%d de %d libros", a->nfiltered, a->nbooks);
     else
         snprintf(count, sizeof count, "%d libros", a->nbooks);
-    draw_text(a, a->f_small, count, t->muted, 976, 38, 220, 2);
-    fill_round_rect(a->ren, 48, 74, 928, 1, 0, t->border, 255);
+    draw_text(a, a->f_small, count, t->muted, 848, 38, 220, 2);
+    fill_round_rect(a->ren, 20, 74, 828, 1, 0, t->border, 255);
 
     /* buscador */
     int sy = 86, sh = 38;
-    fill_round_rect(a->ren, 48, sy, 928, sh, 10, t->panel, 255);
+    fill_round_rect(a->ren, 20, sy, 828, sh, 10, t->panel, 255);
     if (a->search_active)
-        draw_outline_round(a->ren, 48, sy, 928, sh, 10, t->accent, 255);
+        draw_outline_round(a->ren, 20, sy, 828, sh, 10, t->accent, 255);
     else
-        draw_outline_round(a->ren, 48, sy, 928, sh, 10, t->border, 120);
+        draw_outline_round(a->ren, 20, sy, 828, sh, 10, t->border, 120);
     if (a->query[0]) {
         char qtext[300];
         snprintf(qtext, sizeof qtext, "%s%s", a->query, a->search_active ? "_" : "");
-        draw_text(a, a->f_ui, qtext, t->fg, 66, sy + 8, 860, 0);
+        draw_text(a, a->f_ui, qtext, t->fg, 38, sy + 8, 740, 0);
         if (!a->search_active)
-            draw_text(a, a->f_small, "Esc limpia", t->muted, 962, sy + 12, 150, 2);
+            draw_text(a, a->f_small, "Esc limpia", t->muted, 834, sy + 12, 150, 2);
     } else {
         draw_text(a, a->f_ui,
                   a->search_active ? "Escribí para buscar por título o autor…"
                                    : "Buscar por título o autor…   ( / )",
-                  t->muted, 66, sy + 8, 860, 0);
+                  t->muted, 38, sy + 8, 740, 0);
     }
 
     /* grilla 4 x 2 */
-    int col_w = 232, row_h = 194;
+    int col_w = 207, row_h = 194;
     int grid_y = 140;
     if (a->nfiltered == 0) {
         if (a->query[0]) {
             char msg[400];
             snprintf(msg, sizeof msg, "Sin resultados para «%s»", a->query);
-            draw_text(a, a->f_ui, msg, t->fg, WIN_W / 2, 280, 800, 1);
-            draw_text(a, a->f_small, "Esc limpia la búsqueda", t->muted, WIN_W / 2, 316, 600, 1);
+            draw_text(a, a->f_ui, msg, t->fg, 434, 280, 760, 1);
+            draw_text(a, a->f_small, "Esc limpia la búsqueda", t->muted, 434, 316, 600, 1);
         } else {
-            draw_text(a, a->f_ui, "No hay libros en /data/books", t->fg, WIN_W / 2, 280, 800, 1);
-            draw_text(a, a->f_small, "Poné EPUBs ahí o sincronizá con S", t->muted, WIN_W / 2, 316, 800, 1);
+            draw_text(a, a->f_ui, "No hay libros en /data/books", t->fg, 434, 280, 760, 1);
+            draw_text(a, a->f_small, "Poné EPUBs ahí o sincronizá con S", t->muted, 434, 316, 760, 1);
         }
     } else {
         int start = (a->sel / 8) * 8;
@@ -1379,11 +2069,11 @@ static void draw_library(App *a) {
             Book *b = &a->books[a->filtered[i]];
             int slot = i - start;
             int col = slot % 4, row = slot / 4;
-            int cx = 48 + col * col_w;
+            int cx = 20 + col * col_w;
             int cy = grid_y + row * row_h;
             int selected = (i == a->sel);
             if (selected)
-                fill_round_rect(a->ren, cx + 8, cy - 8, 216, 188, 12, t->sel, 255);
+                fill_round_rect(a->ren, cx + 5, cy - 8, 197, 188, 12, t->sel, 255);
             int cov_x = cx + (col_w - COVER_W) / 2;
             if (!b->cover && !b->cover_tried) {
                 generate_cover(a, b);
@@ -1415,17 +2105,93 @@ static void draw_library(App *a) {
                 if (bw < 2) bw = 2;
                 fill_round_rect(a->ren, cov_x, cy + COVER_H - 4, bw, 4, 0, t->accent, 255);
             }
-            draw_text(a, a->f_med_b, b->title, selected ? t->fg : t->fg,
-                      cx + col_w / 2, cy + COVER_H + 7, 212, 1);
+            draw_text(a, a->f_med_b, b->title, t->fg,
+                      cx + col_w / 2, cy + COVER_H + 7, 195, 1);
             draw_text(a, a->f_small, b->author, t->muted,
-                      cx + col_w / 2, cy + COVER_H + 27, 212, 1);
+                      cx + col_w / 2, cy + COVER_H + 27, 195, 1);
         }
     }
 
-    fill_round_rect(a->ren, 48, 556, 928, 1, 0, t->border, 255);
-    draw_text(a, a->f_small,
-              "←→↑↓ Mover   Enter Leer   / Buscar   S Sincronizar   T Tema   [ ] Brillo   Q Apagar",
-              t->muted, WIN_W / 2, 570, 960, 1);
+}
+
+static void draw_notes_panel(App *a) {
+    Theme *t = &a->themes[a->theme];
+    int px = 428, py = 28, pw = 430, ph = 528;
+    fill_round_rect(a->ren, px, py, pw, ph, 12, t->panel, 255);
+    draw_outline_round(a->ren, px, py, pw, ph, 12, t->border, 255);
+    draw_text(a, a->f_small_b, "NOTAS", t->accent, px + 18, py + 14, 80, 0);
+    if (a->cur_book >= 0 && a->cur_book < a->nbooks) {
+        char tline[300];
+        snprintf(tline, sizeof tline, "· %s", a->books[a->cur_book].title);
+        draw_text(a, a->f_small, tline, t->muted, px + 76, py + 14, pw - 96, 0);
+    }
+
+    char disp[8300];
+    size_t dl = 0;
+    memcpy(disp, a->notes, a->notes_cursor);
+    dl = a->notes_cursor;
+    disp[dl++] = '|';
+    memcpy(disp + dl, a->notes + a->notes_cursor, a->notes_len - a->notes_cursor);
+    dl += a->notes_len - a->notes_cursor;
+    disp[dl] = 0;
+
+    int maxw = pw - 36;
+    int lineh = 23;
+    int y0 = py + 48;
+    int maxlines = (ph - 48 - 34) / lineh;
+    int starts[256], lens[256];
+    int nlines = 0;
+    size_t i = 0;
+    while (i < dl && nlines < 256) {
+        size_t start = i;
+        int w = 0;
+        while (i < dl && disp[i] != '\n') {
+            unsigned char c = (unsigned char)disp[i];
+            int cl = 1;
+            if ((c & 0xE0) == 0xC0) cl = 2;
+            else if ((c & 0xF0) == 0xE0) cl = 3;
+            else if ((c & 0xF8) == 0xF0) cl = 4;
+            if (i + (size_t)cl > dl) cl = 1;
+            char tmp[8];
+            memcpy(tmp, disp + i, (size_t)cl);
+            tmp[cl] = 0;
+            int cw = 0, ch = 0;
+            TTF_SizeUTF8(a->f_ui, tmp, &cw, &ch);
+            if (w + cw > maxw && i > start) break;
+            w += cw;
+            i += (size_t)cl;
+        }
+        starts[nlines] = (int)start;
+        lens[nlines] = (int)(i - start);
+        nlines++;
+        if (i < dl && disp[i] == '\n') i++;
+        if (i == start && i < dl) i++;
+    }
+    int curline = 0;
+    for (int j = 0; j < nlines; j++) {
+        if ((size_t)starts[j] <= a->notes_cursor &&
+            a->notes_cursor <= (size_t)(starts[j] + lens[j])) {
+            curline = j;
+            break;
+        }
+    }
+    int first = 0;
+    if (nlines > maxlines) {
+        first = nlines - maxlines;
+        if (curline < first) first = curline;
+    }
+    for (int j = first; j < nlines && j < first + maxlines; j++) {
+        int len = lens[j];
+        if (len > 580) len = 580;
+        char line[600];
+        memcpy(line, disp + starts[j], (size_t)len);
+        line[len] = 0;
+        draw_text(a, a->f_ui, line, t->fg, px + 18, y0 + (j - first) * lineh, 0, 0);
+    }
+    if (a->notes_len == 0 && nlines <= 1)
+        draw_text(a, a->f_small, "Escribí tus notas acá…", t->muted, px + 18, y0, 0, 0);
+    draw_text(a, a->f_small, "Se guarda solo · Esc vuelve al lector",
+              t->muted, px + pw / 2, py + ph - 28, pw - 40, 1);
 }
 
 static void draw_reader(App *a) {
@@ -1433,22 +2199,322 @@ static void draw_reader(App *a) {
     set_color(a->ren, t->bg, 255);
     SDL_RenderClear(a->ren);
     if (a->page_tex) {
-        SDL_Rect dst = {PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H};
+        SDL_Rect dst = a->notes_active
+            ? (SDL_Rect){ 16, PAGE_Y, NOTES_HALF_W, CONTENT_H }
+            : (SDL_Rect){ PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
         SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
     } else {
         draw_text(a, a->f_ui, "Cargando página…", t->muted, WIN_W / 2, 280, 0, 1);
     }
+    if (a->notes_active)
+        draw_notes_panel(a);
     char nums[64];
     snprintf(nums, sizeof nums, "%d / %d", a->page + 1, a->total);
-    draw_text(a, a->f_small,
-              "Esc Biblioteca   [ ] Brillo   T Tema   Q Apagar",
-              t->muted, PAGE_X, 566, 520, 0);
-    draw_text(a, a->f_small_b, nums, t->muted, WIN_W - PAGE_X, 566, 200, 2);
+    if (a->notes_active)
+        draw_text(a, a->f_small, "Notas · texto plano", t->muted, 16, 566, 420, 0);
+    else if (a->cur_book >= 0 && a->cur_book < a->nbooks)
+        draw_text(a, a->f_small, a->books[a->cur_book].title, t->muted, 16, 566, 620, 0);
+    draw_text(a, a->f_small_b, nums, t->muted, 852, 566, 120, 2);
+}
+
+static void draw_icon_plug(SDL_Renderer *r, int x, int y, SDL_Color c) {
+    fill_round_rect(r, x + 3, y + 5, 11, 7, 2, c, 255);
+    fill_round_rect(r, x + 5, y + 1, 2, 5, 1, c, 255);
+    fill_round_rect(r, x + 10, y + 1, 2, 5, 1, c, 255);
+    fill_round_rect(r, x + 7, y + 12, 3, 4, 1, c, 255);
+}
+
+static void draw_icon_wifi(SDL_Renderer *r, int cx, int bottom, int on, SDL_Color c) {
+    const double PI = 3.14159265358979;
+    fill_round_rect(r, cx - 2, bottom - 4, 4, 4, 2, c, 255);
+    int radii[3] = { 6, 11, 16 };
+    for (int k = 0; k < 3; k++) {
+        int rad = radii[k];
+        int px = 0, py = 0;
+        for (int a = -135; a <= -45; a += 9) {
+            double rad2 = (double)a * PI / 180.0;
+            int x = cx + (int)floor(cos(rad2) * rad);
+            int y = (bottom - 4) + (int)floor(sin(rad2) * rad);
+            if (a > -135) {
+                set_color(r, c, 255);
+                SDL_RenderDrawLine(r, px, py, x, y);
+            }
+            px = x; py = y;
+        }
+    }
+    if (!on) {
+        set_color(r, c, 255);
+        SDL_RenderDrawLine(r, cx - 12, bottom - 18, cx + 12, bottom + 2);
+        SDL_RenderDrawLine(r, cx - 11, bottom - 18, cx + 13, bottom + 2);
+    }
+}
+
+typedef struct {
+    int icon;
+    const char *label;
+    const char *key;
+} SideKey;
+
+enum {
+    IC_NONE = 0, IC_PAGE, IC_TEXT, IC_LINE, IC_SUN, IC_THEME, IC_NOTES,
+    IC_GOTO, IC_CHAPTERS, IC_POWER, IC_MOVE, IC_READ, IC_SEARCH, IC_SYNC,
+    IC_WIFI, IC_CLOSE, IC_CURSOR, IC_ENTER, IC_BACKSPACE
+};
+
+static void ic_line(SDL_Renderer *r, int x1, int y1, int x2, int y2, SDL_Color c) {
+    set_color(r, c, 255);
+    SDL_RenderDrawLine(r, x1, y1, x2, y2);
+}
+
+static void ic_arrow(SDL_Renderer *r, int x1, int y1, int x2, int y2, SDL_Color c) {
+    ic_line(r, x1, y1, x2, y2, c);
+    double ang = atan2((double)(y2 - y1), (double)(x2 - x1));
+    int h = 4;
+    for (int s = -1; s <= 1; s += 2) {
+        double a = ang + 3.14159265 + s * 0.65;
+        ic_line(r, x2, y2, x2 + (int)floor(cos(a) * h), y2 + (int)floor(sin(a) * h), c);
+    }
+}
+
+static void ic_arc(SDL_Renderer *r, int cx, int cy, int rad, int a0, int a1, SDL_Color c) {
+    int px = 0, py = 0;
+    for (int a = a0; a <= a1; a += 12) {
+        double ar = (double)a * 3.14159265 / 180.0;
+        int x = cx + (int)floor(cos(ar) * rad);
+        int y = cy + (int)floor(sin(ar) * rad);
+        if (a > a0) ic_line(r, px, py, x, y, c);
+        px = x; py = y;
+    }
+}
+
+static void ic_circle(SDL_Renderer *r, int cx, int cy, int rad, SDL_Color c) {
+    ic_arc(r, cx, cy, rad, 0, 360, c);
+}
+
+static void ic_wifi_small(SDL_Renderer *r, int cx, int bottom, SDL_Color c) {
+    fill_round_rect(r, cx - 1, bottom - 2, 3, 3, 1, c, 255);
+    static const int radii[3] = { 3, 6, 9 };
+    for (int k = 0; k < 3; k++) {
+        int rad = radii[k];
+        int px = 0, py = 0;
+        for (int a = -135; a <= -45; a += 15) {
+            double ar = (double)a * 3.14159265 / 180.0;
+            int x = cx + (int)floor(cos(ar) * rad);
+            int y = (bottom - 2) + (int)floor(sin(ar) * rad);
+            if (a > -135) ic_line(r, px, py, x, y, c);
+            px = x; py = y;
+        }
+    }
+}
+
+static void draw_icon_box(App *a, int icon, int x, int y) {
+    Theme *t = &a->themes[a->theme];
+    SDL_Color c = t->accent;
+    int cx = x + 9, cy = y + 9;
+    switch (icon) {
+    case IC_PAGE:
+        ic_line(a->ren, x + 8, y + 4, x + 3, y + 9, c);
+        ic_line(a->ren, x + 3, y + 9, x + 8, y + 14, c);
+        ic_line(a->ren, x + 10, y + 4, x + 15, y + 9, c);
+        ic_line(a->ren, x + 15, y + 9, x + 10, y + 14, c);
+        break;
+    case IC_TEXT:
+        ic_line(a->ren, x + 5, y + 14, x + 9, y + 4, c);
+        ic_line(a->ren, x + 9, y + 4, x + 13, y + 14, c);
+        ic_line(a->ren, x + 6, y + 11, x + 12, y + 11, c);
+        break;
+    case IC_LINE:
+        ic_line(a->ren, x + 2, y + 4, x + 12, y + 4, c);
+        ic_line(a->ren, x + 2, y + 9, x + 12, y + 9, c);
+        ic_line(a->ren, x + 2, y + 14, x + 12, y + 14, c);
+        ic_arrow(a->ren, x + 15, y + 14, x + 15, y + 4, c);
+        break;
+    case IC_SUN:
+        ic_circle(a->ren, cx, cy, 3, c);
+        for (int k = 0; k < 8; k++) {
+            double ar = k * 3.14159265 / 4.0;
+            int x1 = cx + (int)floor(cos(ar) * 5), y1 = cy + (int)floor(sin(ar) * 5);
+            int x2 = cx + (int)floor(cos(ar) * 8), y2 = cy + (int)floor(sin(ar) * 8);
+            ic_line(a->ren, x1, y1, x2, y2, c);
+        }
+        break;
+    case IC_THEME:
+        ic_circle(a->ren, cx, cy, 6, c);
+        for (int dy = -5; dy <= 5; dy++) {
+            int half = (int)floor(sqrt((double)(36 - dy * dy)));
+            if (half > 0) ic_line(a->ren, cx - half + 1, cy + dy, cx, cy + dy, c);
+        }
+        break;
+    case IC_NOTES:
+        ic_line(a->ren, x + 5, y + 13, x + 13, y + 5, c);
+        ic_line(a->ren, x + 7, y + 15, x + 15, y + 7, c);
+        ic_line(a->ren, x + 5, y + 13, x + 4, y + 15, c);
+        ic_line(a->ren, x + 4, y + 15, x + 7, y + 15, c);
+        break;
+    case IC_GOTO:
+        draw_outline_round(a->ren, x + 3, y + 2, 10, 14, 2, c, 255);
+        ic_line(a->ren, x + 5, y + 6, x + 10, y + 6, c);
+        ic_line(a->ren, x + 5, y + 9, x + 9, y + 9, c);
+        ic_arrow(a->ren, x + 10, y + 13, x + 16, y + 13, c);
+        break;
+    case IC_CHAPTERS:
+        for (int k = 0; k < 3; k++) {
+            fill_round_rect(a->ren, x + 2, y + 4 + k * 5, 3, 3, 1, c, 255);
+            ic_line(a->ren, x + 7, y + 5 + k * 5, x + 16, y + 5 + k * 5, c);
+        }
+        break;
+    case IC_POWER:
+        ic_arc(a->ren, cx, cy + 1, 6, -60, 240, c);
+        ic_line(a->ren, cx, y + 2, cx, y + 9, c);
+        break;
+    case IC_MOVE:
+        ic_arrow(a->ren, cx, cy, cx, y + 2, c);
+        ic_arrow(a->ren, cx, cy, cx, y + 16, c);
+        ic_arrow(a->ren, cx, cy, x + 2, cy, c);
+        ic_arrow(a->ren, cx, cy, x + 16, cy, c);
+        break;
+    case IC_READ:
+        ic_line(a->ren, cx, y + 5, x + 2, y + 3, c);
+        ic_line(a->ren, x + 2, y + 3, x + 2, y + 13, c);
+        ic_line(a->ren, x + 2, y + 13, cx, y + 15, c);
+        ic_line(a->ren, cx, y + 5, x + 16, y + 3, c);
+        ic_line(a->ren, x + 16, y + 3, x + 16, y + 13, c);
+        ic_line(a->ren, x + 16, y + 13, cx, y + 15, c);
+        ic_line(a->ren, cx, y + 5, cx, y + 15, c);
+        break;
+    case IC_SEARCH:
+        ic_circle(a->ren, x + 7, y + 7, 4, c);
+        ic_line(a->ren, x + 10, y + 10, x + 15, y + 15, c);
+        ic_line(a->ren, x + 11, y + 10, x + 16, y + 15, c);
+        break;
+    case IC_SYNC:
+        ic_arc(a->ren, cx, cy, 5, -160, -20, c);
+        ic_arc(a->ren, cx, cy, 5, 20, 160, c);
+        ic_arrow(a->ren, cx + 5, cy - 2, cx + 3, cy - 6, c);
+        ic_arrow(a->ren, cx - 5, cy + 2, cx - 3, cy + 6, c);
+        break;
+    case IC_WIFI:
+        ic_wifi_small(a->ren, cx, cy + 6, c);
+        break;
+    case IC_CLOSE:
+        ic_line(a->ren, x + 4, y + 4, x + 14, y + 14, c);
+        ic_line(a->ren, x + 14, y + 4, x + 4, y + 14, c);
+        break;
+    case IC_CURSOR:
+        ic_line(a->ren, x + 6, y + 4, x + 2, y + 9, c);
+        ic_line(a->ren, x + 2, y + 9, x + 6, y + 14, c);
+        ic_line(a->ren, x + 12, y + 4, x + 16, y + 9, c);
+        ic_line(a->ren, x + 16, y + 9, x + 12, y + 14, c);
+        break;
+    case IC_ENTER:
+        ic_line(a->ren, x + 14, y + 4, x + 14, y + 11, c);
+        ic_line(a->ren, x + 14, y + 11, x + 4, y + 11, c);
+        ic_line(a->ren, x + 4, y + 11, x + 8, y + 7, c);
+        ic_line(a->ren, x + 4, y + 11, x + 8, y + 15, c);
+        break;
+    case IC_BACKSPACE:
+        ic_line(a->ren, x + 6, y + 3, x + 15, y + 3, c);
+        ic_line(a->ren, x + 15, y + 3, x + 15, y + 15, c);
+        ic_line(a->ren, x + 15, y + 15, x + 6, y + 15, c);
+        ic_line(a->ren, x + 6, y + 15, x + 2, y + 9, c);
+        ic_line(a->ren, x + 2, y + 9, x + 6, y + 3, c);
+        ic_line(a->ren, x + 7, y + 7, x + 11, y + 11, c);
+        ic_line(a->ren, x + 11, y + 7, x + 7, y + 11, c);
+        break;
+    default: break;
+    }
+}
+
+static void draw_shortcut_row(App *a, int x, int y, int w, int icon, const char *key, const char *label) {
+    Theme *t = &a->themes[a->theme];
+    draw_icon_box(a, icon, x + 10, y);
+    draw_text(a, a->f_tiny, label, t->fg, x + 33, y + 3, w - 64, 0);
+    draw_text(a, a->f_tiny, key, t->muted, x + w - 4, y + 3, 30, 2);
+}
+
+static void draw_sidebar(App *a) {
+    Theme *t = &a->themes[a->theme];
+    int x = SIDEBAR_X, y = 12, w = SIDEBAR_W, h = 576;
+    int cx = x + w / 2;
+    fill_round_rect(a->ren, x, y, w, h, 14, t->panel, 255);
+    draw_outline_round(a->ren, x, y, w, h, 14, t->border, 255);
+
+    /* Batería */
+    char pct[16];
+    if (a->battery_present) snprintf(pct, sizeof pct, "%d%%", a->battery_pct);
+    else snprintf(pct, sizeof pct, "--%%");
+    draw_text(a, a->f_h2, pct, t->fg, cx, 20, 0, 1);
+
+    int bw = 64, bh = 16;
+    int bx = cx - bw / 2, by = 58;
+    draw_outline_round(a->ren, bx, by, bw, bh, 3, t->muted, 255);
+    fill_round_rect(a->ren, bx + bw + 1, by + bh / 4, 4, bh / 2, 1, t->muted, 255);
+    if (a->battery_present && a->battery_pct > 0) {
+        int fw = (bw - 4) * a->battery_pct / 100;
+        if (fw < 1) fw = 1;
+        if (fw > bw - 4) fw = bw - 4;
+        fill_round_rect(a->ren, bx + 2, by + 2, fw, bh - 4, 1,
+                        a->battery_charging ? t->accent : t->fg, 255);
+    }
+
+    const char *plugtxt = a->ac_state ? "Enchufada" : "Batería";
+    if (a->ac_state) {
+        int tw = text_width(a->f_tiny, plugtxt);
+        int total = 17 + 5 + tw;
+        int sx = cx - total / 2;
+        draw_icon_plug(a->ren, sx, 84, t->accent);
+        draw_text(a, a->f_tiny, plugtxt, t->accent, sx + 22, 86, 0, 0);
+    } else {
+        draw_text(a, a->f_tiny, plugtxt, t->muted, cx, 86, 0, 1);
+    }
+
+    fill_round_rect(a->ren, x + 14, 110, w - 28, 1, 0, t->border, 255);
+
+    /* WiFi */
+    draw_icon_wifi(a->ren, cx, 134, a->wifi_up, a->wifi_up ? t->accent : t->muted);
+    draw_text(a, a->f_tiny, a->wifi_up ? "WiFi activo" : "WiFi apagado",
+              a->wifi_up ? t->accent : t->muted, cx, 142, 0, 1);
+
+    fill_round_rect(a->ren, x + 14, 164, w - 28, 1, 0, t->border, 255);
+    draw_text(a, a->f_tiny, "ATAJOS", t->muted, cx, 174, 0, 1);
+
+    static const SideKey lib_keys[] = {
+        { IC_MOVE, "Mover", "←→↑↓" }, { IC_READ, "Leer", "Enter" },
+        { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" },
+        { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
+        { IC_SUN, "Brillo", "[ ]" }, { IC_POWER, "Apagar", "Q" }
+    };
+    static const SideKey reader_keys[] = {
+        { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
+        { IC_LINE, "Interlineado", "L" }, { IC_SUN, "Brillo", "[ ]" },
+        { IC_THEME, "Tema", "T" }, { IC_NOTES, "Notas", "N" },
+        { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
+        { IC_POWER, "Apagar", "Q" }
+    };
+    static const SideKey notes_keys[] = {
+        { IC_CLOSE, "Cerrar", "Esc" }, { IC_CURSOR, "Cursor", "←→" },
+        { IC_ENTER, "Línea", "Enter" }, { IC_BACKSPACE, "Borrar", "Bksp" },
+        { IC_SUN, "Brillo", "[ ]" }
+    };
+    const SideKey *keys;
+    int nkeys;
+    if (a->mode == MODE_LIBRARY) {
+        keys = lib_keys; nkeys = (int)(sizeof(lib_keys) / sizeof(lib_keys[0]));
+    } else if (a->notes_active) {
+        keys = notes_keys; nkeys = (int)(sizeof(notes_keys) / sizeof(notes_keys[0]));
+    } else {
+        keys = reader_keys; nkeys = (int)(sizeof(reader_keys) / sizeof(reader_keys[0]));
+    }
+    int ry = 198;
+    for (int i = 0; i < nkeys; i++) {
+        draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
+    }
 }
 
 static void draw_current(App *a) {
     if (a->mode == MODE_READER) draw_reader(a);
     else draw_library(a);
+    draw_sidebar(a);
     draw_osd(a);
     if (a->modal != MODAL_NONE) draw_modal(a);
 }
@@ -1488,7 +2554,88 @@ static void handle_key(App *a, SDL_Keycode k) {
                 a->modal = MODAL_NONE;
                 request_frame(a);
             }
+        } else if (a->modal == MODAL_WIFI_LIST) {
+            if (k == SDLK_UP) {
+                if (a->wifi_sel > 0) a->wifi_sel--;
+                request_frame(a);
+            } else if (k == SDLK_DOWN) {
+                if (a->wifi_sel < a->nwifi_scan - 1) a->wifi_sel++;
+                request_frame(a);
+            } else if (is_enter(k)) {
+                if (a->nwifi_scan > 0) {
+                    snprintf(a->wifi_pending_ssid, sizeof a->wifi_pending_ssid,
+                             "%s", a->wifi_scan[a->wifi_sel]);
+                    a->wifi_pass[0] = 0;
+                    int idx = wifi_saved_index(a, a->wifi_pending_ssid);
+                    if (idx >= 0)
+                        snprintf(a->wifi_pass, sizeof a->wifi_pass, "%s", a->saved_wifi[idx].psk);
+                    a->modal = MODAL_WIFI_PASS;
+                    request_frame(a);
+                }
+            } else if (k == SDLK_ESCAPE) {
+                wifi_modal_close(a, 0);
+            }
+        } else if (a->modal == MODAL_WIFI_PASS) {
+            if (k == SDLK_ESCAPE) {
+                wifi_modal_close(a, 0);
+            } else if (k == SDLK_BACKSPACE) {
+                utf8_pop(a->wifi_pass);
+                request_frame(a);
+            } else if (is_enter(k)) {
+                wifi_save_net(a, a->wifi_pending_ssid, a->wifi_pass);
+                logmsg("wifi guardada: %s", a->wifi_pending_ssid);
+                int auto_sync = (a->nbooks == 0);
+                wifi_modal_close(a, auto_sync ? 0 : 1);
+                if (auto_sync) trigger_sync(a);
+            }
+        } else if (a->modal == MODAL_GOTO_PAGE) {
+            if (k == SDLK_ESCAPE) {
+                a->modal = MODAL_NONE;
+                request_frame(a);
+            } else if (k == SDLK_BACKSPACE) {
+                utf8_pop(a->goto_buf);
+                request_frame(a);
+            } else if (is_enter(k)) {
+                goto_page_confirm(a);
+            }
+        } else if (a->modal == MODAL_CHAPTERS) {
+            if (k == SDLK_ESCAPE) {
+                a->modal = MODAL_NONE;
+                request_frame(a);
+            } else if (k == SDLK_UP) {
+                if (a->outline_sel > 0) a->outline_sel--;
+                request_frame(a);
+            } else if (k == SDLK_DOWN) {
+                if (a->outline_sel < a->noutline - 1) a->outline_sel++;
+                request_frame(a);
+            } else if (k == SDLK_PAGEUP) {
+                a->outline_sel -= 8;
+                if (a->outline_sel < 0) a->outline_sel = 0;
+                request_frame(a);
+            } else if (k == SDLK_PAGEDOWN) {
+                a->outline_sel += 8;
+                if (a->outline_sel >= a->noutline) a->outline_sel = a->noutline - 1;
+                request_frame(a);
+            } else if (is_enter(k)) {
+                if (a->noutline > 0) {
+                    int pg = a->outline[a->outline_sel].page;
+                    a->modal = MODAL_NONE;
+                    reader_goto(a, pg);
+                    request_frame(a);
+                }
+            }
         }
+        return;
+    }
+
+    if (a->mode == MODE_READER && a->notes_active) {
+        if (k == SDLK_ESCAPE || k == SDLK_n) toggle_notes(a);
+        else if (k == SDLK_BACKSPACE) notes_backspace(a);
+        else if (is_enter(k)) notes_insert(a, "\n", 1);
+        else if (k == SDLK_LEFT) notes_move_cursor(a, -1);
+        else if (k == SDLK_RIGHT) notes_move_cursor(a, 1);
+        else if (k == SDLK_LEFTBRACKET) adjust_brightness(a, -10);
+        else if (k == SDLK_RIGHTBRACKET) adjust_brightness(a, 10);
         return;
     }
 
@@ -1542,6 +2689,7 @@ static void handle_key(App *a, SDL_Keycode k) {
         else if (k == SDLK_HOME) { a->sel = 0; request_frame(a); }
         else if (k == SDLK_END) { a->sel = a->nfiltered ? a->nfiltered - 1 : 0; request_frame(a); }
         else if (k == SDLK_s) trigger_sync(a);
+        else if (k == SDLK_w) wifi_scan_and_show(a);
         else if (k == SDLK_t) toggle_theme(a);
         else if (k == SDLK_r) {
             char keep[65] = "";
@@ -1561,13 +2709,25 @@ static void handle_key(App *a, SDL_Keycode k) {
         reader_prev(a);
     else if (k == SDLK_ESCAPE)
         reader_to_library(a);
+    else if (k == SDLK_n)
+        toggle_notes(a);
+    else if (k == SDLK_g)
+        open_goto_page(a);
+    else if (k == SDLK_c)
+        open_chapter_list(a);
+    else if (k == SDLK_l)
+        cycle_line_height(a);
+    else if (k == SDLK_MINUS)
+        adjust_font_size(a, -1);
+    else if (k == SDLK_EQUALS || k == SDLK_PLUS)
+        adjust_font_size(a, 1);
     else if (k == SDLK_t)
         toggle_theme(a);
     else if (k == SDLK_q)
         modal_confirm_power(a);
-    else if (k == SDLK_LEFTBRACKET || k == SDLK_MINUS)
+    else if (k == SDLK_LEFTBRACKET)
         adjust_brightness(a, -10);
-    else if (k == SDLK_RIGHTBRACKET || k == SDLK_EQUALS || k == SDLK_PLUS)
+    else if (k == SDLK_RIGHTBRACKET)
         adjust_brightness(a, 10);
 }
 
@@ -1581,7 +2741,18 @@ static void handle_event(App *a, SDL_Event *ev) {
             a->suppress_slash = 0;
             if (ev->text.text[0] == '/' && ev->text.text[1] == 0) return;
         }
-        if (a->modal == MODAL_NONE && a->mode == MODE_LIBRARY && a->search_active) {
+        if (a->modal == MODAL_GOTO_PAGE) {
+            for (const char *p = ev->text.text; *p; p++) {
+                if (*p >= '0' && *p <= '9' && strlen(a->goto_buf) < 6) {
+                    size_t n = strlen(a->goto_buf);
+                    a->goto_buf[n] = *p;
+                    a->goto_buf[n + 1] = 0;
+                }
+            }
+            request_frame(a);
+        } else if (a->modal == MODAL_NONE && a->mode == MODE_READER && a->notes_active) {
+            notes_insert(a, ev->text.text, strlen(ev->text.text));
+        } else if (a->modal == MODAL_NONE && a->mode == MODE_LIBRARY && a->search_active) {
             size_t used = strlen(a->query);
             size_t add = strlen(ev->text.text);
             if (used + add < sizeof(a->query) - 1) {
@@ -1589,6 +2760,14 @@ static void handle_event(App *a, SDL_Event *ev) {
                 a->query[used + add] = 0;
                 apply_filter(a);
                 a->sel = 0;
+                request_frame(a);
+            }
+        } else if (a->modal == MODAL_WIFI_PASS) {
+            size_t used = strlen(a->wifi_pass);
+            size_t add = strlen(ev->text.text);
+            if (used + add < sizeof(a->wifi_pass) - 1) {
+                memcpy(a->wifi_pass + used, ev->text.text, add);
+                a->wifi_pass[used + add] = 0;
                 request_frame(a);
             }
         }
@@ -1619,18 +2798,28 @@ static int init_sdl(App *a) {
         return -1;
     }
     SDL_ShowCursor(SDL_DISABLE);
-    a->win = SDL_CreateWindow("ereader", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              WIN_W, WIN_H, SDL_WINDOW_FULLSCREEN_DESKTOP);
-    if (!a->win) {
-        logmsg("SDL_CreateWindow: %s", SDL_GetError());
-        return -1;
+    if (a->snapshot) {
+        a->win = SDL_CreateWindow("notbook-preview", 0, 0, WIN_W, WIN_H, SDL_WINDOW_HIDDEN);
+        if (!a->win) {
+            logmsg("SDL_CreateWindow: %s", SDL_GetError());
+            return -1;
+        }
+        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_SOFTWARE);
+        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
+    } else {
+        a->win = SDL_CreateWindow("notbook", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                  WIN_W, WIN_H, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        if (!a->win) {
+            logmsg("SDL_CreateWindow: %s", SDL_GetError());
+            return -1;
+        }
+        /* KMSDRM solo presenta a través de EGL/GLES: el renderer software puro
+           dibuja en un surface que nunca llega a pantalla, y el "opengl" de
+           escritorio queda negro con Mesa/GBM. Forzar opengles2. */
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_ACCELERATED);
+        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
     }
-    /* KMSDRM solo presenta a través de EGL/GLES: el renderer software puro
-       dibuja en un surface que nunca llega a pantalla, y el "opengl" de
-       escritorio queda negro con Mesa/GBM. Forzar opengles2. */
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
-    a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_ACCELERATED);
-    if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
     if (!a->ren) {
         logmsg("SDL_CreateRenderer: %s", SDL_GetError());
         return -1;
@@ -1646,9 +2835,12 @@ static int init_sdl(App *a) {
     a->f_ui_b = open_font(FONT_UI, 16, 1);
     a->f_med = open_font(FONT_UI, 14, 0);
     a->f_med_b = open_font(FONT_UI, 14, 1);
-    a->f_small = open_font(FONT_UI, 12, 0);
-    a->f_small_b = open_font(FONT_UI, 12, 1);
-    a->f_tiny = open_font(FONT_UI, 11, 0);
+    a->f_small = open_font(FONT_HINT_R, 12, 0);
+    if (!a->f_small) a->f_small = open_font(FONT_UI, 12, 0);
+    a->f_small_b = open_font(FONT_HINT_B, 12, 1);
+    if (!a->f_small_b) a->f_small_b = open_font(FONT_UI, 12, 1);
+    a->f_tiny = open_font(FONT_HINT_R, 11, 0);
+    if (!a->f_tiny) a->f_tiny = open_font(FONT_UI, 11, 0);
     a->f_h1 = open_font(FONT_SERIF_B, 32, 0);
     a->f_h2 = open_font(FONT_SERIF_B, 24, 0);
     a->f_initials = open_font(FONT_SERIF_B, 44, 0);
@@ -1668,11 +2860,96 @@ static void ensure_dirs(void) {
     mkdir(COVERS_DIR, 0755);
 }
 
+static int save_frame_bmp(App *a, const char *path) {
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, WIN_W, WIN_H, 24, SDL_PIXELFORMAT_RGB24);
+    if (!surf) { logmsg("snapshot: no pude crear surface: %s", SDL_GetError()); return -1; }
+    int rc = SDL_RenderReadPixels(a->ren, NULL, SDL_PIXELFORMAT_RGB24, surf->pixels, surf->pitch);
+    if (rc != 0) {
+        logmsg("snapshot: RenderReadPixels: %s", SDL_GetError());
+        SDL_FreeSurface(surf);
+        return -1;
+    }
+    rc = SDL_SaveBMP(surf, path);
+    if (rc != 0) logmsg("snapshot: SaveBMP %s: %s", path, SDL_GetError());
+    SDL_FreeSurface(surf);
+    return rc == 0 ? 0 : -1;
+}
+
+static int do_snapshot(App *a, const char *state, int theme, int page, int book, const char *path) {
+    if (theme >= 0 && theme < 4) a->theme = theme;
+    /* Estado de energía simulado para el preview si no hay sysfs */
+    if (!a->battery_present) {
+        a->battery_present = 1;
+        a->battery_pct = 73;
+        a->battery_charging = 0;
+        a->ac_state = 0;
+    }
+    a->wifi_up = 0;
+    if (!strcmp(state, "wifi")) {
+        static const char *nets[] = { "Casa", "Vecino_2.4G", "Movistar_5G", "Laburo", "Cafe Centro" };
+        for (int i = 0; i < 5; i++)
+            snprintf(a->wifi_scan[i], sizeof a->wifi_scan[0], "%s", nets[i]);
+        a->nwifi_scan = 5;
+        a->wifi_sel = 0;
+        a->nsaved_wifi = 1;
+        snprintf(a->saved_wifi[0].ssid, sizeof a->saved_wifi[0].ssid, "Casa");
+        a->saved_wifi[0].psk[0] = 0;
+        a->wifi_up = 1;
+        a->modal = MODAL_WIFI_LIST;
+    } else if (!strcmp(state, "library")) {
+        if (a->nfiltered > 0) a->sel = 0;
+    } else if (a->nbooks > 0) {
+        if (book < 0 || book >= a->nbooks) book = 0;
+        open_book(a, book);
+        if (page > 1 && a->doc) {
+            if (page > a->total) page = a->total;
+            a->page = page - 1;
+            render_reader_page(a);
+        }
+        if (!strcmp(state, "notes")) {
+            toggle_notes(a);
+            if (a->notes_len == 0) {
+                const char *sample =
+                    "Ideas para el capítulo\n\n"
+                    "- La lectura necesita silencio.\n"
+                    "- Probar texto 18 e interlineado 1.75.\n"
+                    "- Comparar con la versión en papel.";
+                snprintf(a->notes, sizeof a->notes, "%s", sample);
+                a->notes_len = strlen(a->notes);
+                a->notes_cursor = a->notes_len;
+            }
+        } else if (!strcmp(state, "chapters")) {
+            open_chapter_list(a);
+        } else if (!strcmp(state, "goto")) {
+            open_goto_page(a);
+            snprintf(a->goto_buf, sizeof a->goto_buf, "42");
+        } else if (!strcmp(state, "power")) {
+            modal_confirm_power(a);
+        }
+    }
+    a->need_redraw = 1;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+    int rc = save_frame_bmp(a, path);
+    logmsg("snapshot %s state=%s theme=%d: %s", path, state, a->theme, rc == 0 ? "ok" : "error");
+    return rc;
+}
+
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
+    const char *shot_path = NULL;
+    const char *shot_state = "library";
+    int shot_theme = -1, shot_page = 0, shot_book = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot_path = argv[++i];
+        else if (!strcmp(argv[i], "--state") && i + 1 < argc) shot_state = argv[++i];
+        else if (!strcmp(argv[i], "--theme") && i + 1 < argc) shot_theme = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--page") && i + 1 < argc) shot_page = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--book") && i + 1 < argc) shot_book = atoi(argv[++i]);
+    }
     App app;
     memset(&app, 0, sizeof app);
     app.cur_book = -1;
+    app.snapshot = shot_path != NULL;
     app.ac_state = -1;
     app.last_flush_ms = SDL_GetTicks();
     app.next_power_ms = app.last_flush_ms;
@@ -1684,6 +2961,7 @@ int main(int argc, char **argv) {
     ensure_dirs();
     init_themes(&app);
     load_settings(&app);
+    load_saved_wifi(&app);
     if (init_sdl(&app) != 0) return 1;
 
     app.mctx = fz_new_context(NULL, NULL, FZ_STORE_UNLIMITED);
@@ -1696,11 +2974,29 @@ int main(int argc, char **argv) {
     fz_install_load_system_font_funcs(app.mctx, load_system_font, NULL, load_fallback_font);
 
     /* aplicar brillo guardado al arrancar */
-    app.brightness = brightness_set(brightness_get());
-    update_power_state(&app, 1);
+    if (app.snapshot) {
+        app.brightness = brightness_get();
+    } else {
+        app.brightness = brightness_set(brightness_get());
+        update_power_state(&app, 1);
+    }
 
     rescan_library(&app, app.last_id);
     logmsg("biblioteca: %d libros", app.nbooks);
+
+    if (app.snapshot) {
+        int rc = do_snapshot(&app, shot_state, shot_theme, shot_page, shot_book, shot_path);
+        close_reader_doc(&app);
+        free_books(&app);
+        free(app.filtered);
+        if (app.mctx) fz_drop_context(app.mctx);
+        text_cache_clear();
+        if (app.ren) SDL_DestroyRenderer(app.ren);
+        if (app.win) SDL_DestroyWindow(app.win);
+        TTF_Quit();
+        SDL_Quit();
+        return rc == 0 ? 0 : 1;
+    }
 
     if (app.last_id[0]) {
         int idx = find_book_by_id(&app, app.last_id);
@@ -1714,11 +3010,35 @@ int main(int argc, char **argv) {
             if (pos >= 0) app.sel = pos;
         }
     }
+    {
+        struct stat ust;
+        if (stat(IMPORT_STAMP, &ust) == 0) app.usb_stamp = ust.st_mtime;
+    }
     request_frame(&app);
     int first_frame = 1;
+    /* Instalación nueva sin libros: levantar WiFi. Si hay redes guardadas
+       intenta conectar/sincronizar sola; si no, abre el selector de redes. */
+    if (app.nbooks == 0) {
+        if (app.nsaved_wifi > 0) trigger_sync(&app);
+        else wifi_scan_and_show(&app);
+    }
 
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
+        struct stat ust;
+        if (stat(IMPORT_STAMP, &ust) == 0 && ust.st_mtime != app.usb_stamp) {
+            app.usb_stamp = ust.st_mtime;
+            app.usb_pending = 1;
+        }
+        if (app.usb_pending && app.modal == MODAL_NONE && app.mode == MODE_LIBRARY) {
+            char keep_id[65] = "";
+            if (app.nfiltered > 0 && app.sel >= 0 && app.sel < app.nfiltered)
+                snprintf(keep_id, sizeof keep_id, "%s", app.books[app.filtered[app.sel]].id);
+            rescan_library(&app, keep_id[0] ? keep_id : app.last_id);
+            app.usb_pending = 0;
+            show_osd(&app, "Biblioteca actualizada: %d libros", app.nbooks);
+            request_frame(&app);
+        }
 
         if (app.osd[0] && (Sint32)(now - app.osd_until) >= 0) {
             app.osd[0] = 0;
@@ -1746,6 +3066,11 @@ int main(int argc, char **argv) {
             }
             app.need_redraw = 0;
         }
+        /* Mientras esperamos la próxima tecla, dejamos pre-renderizada la
+           página siguiente (la pantalla ya está presentada). */
+        if (app.modal == MODAL_NONE && app.mode == MODE_READER && app.doc &&
+            !app.notes_active && !app.next_tex)
+            prefetch_next_page(&app);
 
         Uint32 timeout = 1000;
         now = SDL_GetTicks();
@@ -1773,12 +3098,14 @@ int main(int argc, char **argv) {
     }
 
     logmsg("saliendo");
+    if (app.notes_active) notes_save(&app);
     if (app.mode == MODE_READER && app.doc) save_progress(&app);
     flush_now(&app);
     close_reader_doc(&app);
     free_books(&app);
     free(app.filtered);
     if (app.mctx) fz_drop_context(app.mctx);
+    text_cache_clear();
     if (app.ren) SDL_DestroyRenderer(app.ren);
     if (app.win) SDL_DestroyWindow(app.win);
     TTF_Quit();

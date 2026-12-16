@@ -1,0 +1,23 @@
+#!/bin/sh
+# Acciones de energía con volcado previo de estado:
+#   lid      -> despertar disco, guardar estado, suspender (mem)
+#   suspend  -> guardar estado, suspender
+#   poweroff -> guardar estado, apagar
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case "${1:-}" in
+  lid|suspend)
+    # tocar el disco despierta el HDD antes del flush
+    touch /data 2>/dev/null || true
+    /usr/local/bin/notbook-flush || true
+    sync
+    if [ -w /sys/power/state ]; then
+      echo mem > /sys/power/state 2>/dev/null || true
+    fi
+    ;;
+  poweroff)
+    /usr/local/bin/notbook-flush || true
+    sync
+    poweroff 2>/dev/null || /sbin/poweroff
+    ;;
+  *) echo "uso: $0 lid|suspend|poweroff" >&2; exit 1 ;;
+esac

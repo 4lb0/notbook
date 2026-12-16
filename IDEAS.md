@@ -5,7 +5,7 @@
 
 ## v1 (en curso)
 - Lector EPUB, biblioteca con búsqueda, progreso por libro, temas, brillo, sync rsync on-demand, estado en tmpfs + volcado a disco.
-- Arranque como live ISO híbrida (BIOS) con disco de datos persistente `ereader-data` montado en `/data`.
+- Arranque como live ISO híbrida (BIOS) con disco de datos persistente `notbook-data` montado en `/data`.
 - Todo el texto de la app/UI y los mensajes en español únicamente (sin i18n ni inglés).
 
 ## v2

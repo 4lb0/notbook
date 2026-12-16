@@ -1,0 +1,60 @@
+#!/bin/sh
+# Importa EPUBs desde pendrives USB conectados a /data/books.
+# Soporta particiones de datos (vfat/ext4/etc.) y también el pendrive live de
+# notbook (busca /live/rootfs.squashfs y copia sus /data/books/*.epub).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ "${NOTBOOK_IMPORT_BOOT:-0}" != 1 ] && [ ! -e /run/notbook-ready ]; then
+  exit 0
+fi
+BOOKS=/data/books
+MP=/run/notbook/usb
+SQ=/run/notbook/sq
+COUNT=0
+
+[ -d "$BOOKS" ] || mkdir -p "$BOOKS"
+modprobe -q loop 2>/dev/null || true
+modprobe -q iso9660 2>/dev/null || true
+modprobe -q vfat 2>/dev/null || true
+modprobe -q exfat 2>/dev/null || true
+
+copy_tree() {
+  dir=$1
+  [ -d "$dir" ] || return 0
+  find "$dir" -maxdepth 4 -type f -iname '*.epub' 2>/dev/null | while read -r f; do
+    base=${f##*/}
+    if [ ! -e "$BOOKS/$base" ]; then
+      if cp -a "$f" "$BOOKS/$base" 2>/dev/null; then
+        echo "importado: $base"
+      fi
+    fi
+  done
+}
+
+for sys in /sys/block/sd* /sys/block/vd*; do
+  [ -d "$sys" ] || continue
+  name=${sys##*/}
+  [ "$(cat "$sys/removable" 2>/dev/null)" = "1" ] || continue
+
+  for part in /dev/${name}?*; do
+    [ -b "$part" ] || continue
+    # saltar particiones ya montadas por el sistema (p.ej. el live en /mnt/live)
+    if grep -q "^$part " /proc/mounts 2>/dev/null; then continue; fi
+    mkdir -p "$MP"
+    if mount -o ro,noatime "$part" "$MP" 2>/dev/null; then
+      copy_tree "$MP"
+      if [ -f "$MP/live/rootfs.squashfs" ]; then
+        mkdir -p "$SQ"
+        if mount -o ro,loop "$MP/live/rootfs.squashfs" "$SQ" 2>/dev/null; then
+          copy_tree "$SQ/data/books"
+          umount "$SQ" 2>/dev/null || true
+        fi
+      fi
+      umount "$MP" 2>/dev/null || true
+    fi
+  done
+done
+
+sync
+mkdir -p /run/notbook
+touch /run/notbook/usb-imported
+exit 0

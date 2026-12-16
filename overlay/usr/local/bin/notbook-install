@@ -1,0 +1,139 @@
+#!/bin/sh
+# Instalador de notbook en el disco interno (BIOS, extlinux + squashfs + datos).
+# Se ejecuta desde la opción "Instalar" del menú de arranque del live:
+#   /boot/vmlinuz ... notbook.install=1
+# Borra todo el disco interno elegido.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+say() { printf '\n== %s ==\n' "$*"; }
+die() {
+  echo
+  echo "ERROR: $*"
+  echo "Instalación cancelada. Presioná Enter para salir..."
+  read _x
+  exit 1
+}
+
+TARGET=${1:-}
+if [ -z "$TARGET" ]; then
+  for b in /sys/block/sd* /sys/block/vd* /sys/block/hd*; do
+    [ -d "$b" ] || continue
+    name=${b##*/}
+    if [ -e "$b/removable" ] && [ "$(cat "$b/removable")" = "1" ]; then continue; fi
+    case "$(readlink -f "$b" 2>/dev/null)" in *usb*) continue ;; esac
+    size=$(cat "$b/size" 2>/dev/null || echo 0)
+    [ "$size" -gt 2097152 ] || continue
+    TARGET=/dev/$name
+    break
+  done
+fi
+[ -n "$TARGET" ] && [ -b "$TARGET" ] || die "no encontré un disco interno donde instalar"
+
+BOOTSRC=$(awk '$2 == "/mnt/live/media" { print $1; exit }' /proc/mounts 2>/dev/null)
+case "$BOOTSRC" in
+  "$TARGET"*) die "el disco de destino es el medio de arranque ($BOOTSRC). Sacá el USB/ISO." ;;
+esac
+
+MODEL=$(cat "/sys/block/${TARGET##*/}/device/model" 2>/dev/null | tr -d '\n')
+SIZE=$(blockdev --getsize64 "$TARGET" 2>/dev/null || echo 0)
+say "Instalador de notbook"
+echo "Disco destino: $TARGET ${MODEL} ($((SIZE / 1024 / 1024)) MB)"
+echo "Se va a BORRAR TODO el contenido de este disco."
+echo "Se instalarán: sistema live en partición 1 (1 GB) y datos en partición 2 (resto)."
+
+if [ "$2" != "--yes" ] && ! grep -q 'notbook.install=force' /proc/cmdline; then
+  printf 'Escribí SI para continuar: '
+  read ans
+  [ "$ans" = "SI" ] || die "cancelado por el usuario"
+fi
+
+for p in "$TARGET"?*; do
+  [ -b "$p" ] && umount "$p" 2>/dev/null || true
+done
+sleep 1
+
+say "Particionando $TARGET"
+if ! sfdisk --quiet --wipe always "$TARGET" >/dev/null 2>&1 <<'EOF'
+label: dos
+,1024M,83,*
+,,83
+EOF
+then
+  die "falló sfdisk"
+fi
+blockdev --rereadpt "$TARGET" 2>/dev/null || true
+
+P1=""
+P2=""
+i=0
+while [ "$i" -lt 30 ]; do
+  for cand in "${TARGET}1" "${TARGET}p1"; do
+    [ -b "$cand" ] && P1=$cand
+  done
+  for cand in "${TARGET}2" "${TARGET}p2"; do
+    [ -b "$cand" ] && P2=$cand
+  done
+  [ -n "$P1" ] && [ -n "$P2" ] && break
+  sleep 0.5
+  i=$((i + 1))
+done
+[ -n "$P1" ] && [ -n "$P2" ] || die "no aparecieron las particiones nuevas ($P1 $P2)"
+
+say "Formateando"
+mkfs.ext4 -q -F -L notbook-boot -m 0 -O ^64bit,^metadata_csum "$P1" || die "mkfs partición de arranque"
+mkfs.ext4 -q -F -L notbook-data -m 0 "$P2" || die "mkfs partición de datos"
+
+mkdir -p /mnt/install-boot /mnt/install-data
+mount "$P1" /mnt/install-boot || die "no pude montar $P1"
+mount "$P2" /mnt/install-data || die "no pude montar $P2"
+
+say "Copiando sistema (kernel, initramfs y squashfs)"
+mkdir -p /mnt/install-boot/boot /mnt/install-boot/live
+cp -a /mnt/live/media/boot/vmlinuz /mnt/install-boot/boot/vmlinuz || die "copiar vmlinuz"
+cp -a /mnt/live/media/boot/initramfs /mnt/install-boot/boot/initramfs || die "copiar initramfs"
+cp -a /mnt/live/media/live/rootfs.squashfs /mnt/install-boot/live/rootfs.squashfs || die "copiar rootfs"
+for f in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32; do
+  [ -f "/usr/share/syslinux/$f" ] && cp -a "/usr/share/syslinux/$f" /mnt/install-boot/ || true
+done
+cat > /mnt/install-boot/extlinux.conf <<'EOF'
+DEFAULT notbook
+TIMEOUT 20
+PROMPT 0
+LABEL notbook
+  KERNEL /boot/vmlinuz
+  APPEND initrd=/boot/initramfs quiet nowatchdog mitigations=off console=ttyS0,115200 console=tty1
+LABEL debug
+  KERNEL /boot/vmlinuz
+  APPEND initrd=/boot/initramfs nowatchdog mitigations=off console=ttyS0,115200
+EOF
+extlinux --install /mnt/install-boot >/dev/null 2>&1 || die "extlinux --install"
+dd if=/usr/share/syslinux/mbr.bin of="$TARGET" bs=440 count=1 conv=notrunc 2>/dev/null || die "escribir MBR"
+sync
+
+say "Preparando partición de datos"
+# La instalación queda sin libros: se importan del pendrive USB o se bajan
+# al sincronizar por WiFi. Se copia la caché de índice/portadas para que el
+# primer import sea instantáneo.
+mkdir -p /mnt/install-data/books /mnt/install-data/state/covers
+if [ -f /usr/share/notbook/index.tsv ]; then
+  cp /usr/share/notbook/index.tsv /mnt/install-data/state/index.tsv || true
+fi
+if [ -d /usr/share/notbook/covers ]; then
+  cp -a /usr/share/notbook/covers/*.bmp /mnt/install-data/state/covers/ 2>/dev/null || true
+fi
+# Preservar configuración de WiFi/tema si el usuario ya la cargó en el live
+if [ -f /run/notbook/wifi.tsv ]; then
+  cp /run/notbook/wifi.tsv /mnt/install-data/state/wifi.tsv || true
+fi
+if [ -f /run/notbook/settings.json ]; then
+  cp /run/notbook/settings.json /mnt/install-data/state/settings.json || true
+fi
+sync
+umount /mnt/install-data 2>/dev/null || true
+umount /mnt/install-boot 2>/dev/null || true
+
+say "Instalación completa"
+echo "La biblioteca queda vacía: conectá el pendrive con EPUBs o sincronizá por WiFi."
+echo "Sacá el pendrive/ISO de arranque y presioná Enter para reiniciar."
+read _x
+reboot -f

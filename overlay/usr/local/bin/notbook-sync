@@ -1,0 +1,170 @@
+#!/bin/sh
+# Sincroniza /data/books desde el rsync daemon del host.
+# WiFi (b43/wlan) se prende SOLO durante la sincronización y se apaga y
+# descarga al terminar. Usa las redes guardadas desde el selector W
+# (/run/notbook/wifi.tsv) y/o WIFI_SSID/WIFI_PSK de sync.conf; si no hay
+# WiFi disponible, usa ethernet (QEMU: eth0 con udhcpc).
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CFG=/etc/notbook/sync.conf
+[ -r "$CFG" ] && . "$CFG"
+URL=${SYNC_URL:-rsync://10.0.2.2:8730/ebooks/}
+WIFI_SSID=${WIFI_SSID:-}
+WIFI_PSK=${WIFI_PSK:-}
+WIFI_IFACE=${WIFI_IFACE:-}
+IFACE=""
+
+log() { echo "sync: $*"; }
+
+find_iface() {
+  if [ -n "$WIFI_IFACE" ] && [ -e "/sys/class/net/$WIFI_IFACE" ]; then
+    IFACE=$WIFI_IFACE
+    return 0
+  fi
+  for d in /sys/class/net/wlan* /sys/class/net/wlp*; do
+    if [ -e "$d" ]; then IFACE=${d##*/}; return 0; fi
+  done
+  return 1
+}
+
+add_net() {
+  ssid=$1
+  psk=$2
+  [ -n "$ssid" ] || return 0
+  # evitar duplicados si sync.conf repite una red guardada
+  case "$SEEN_NETS" in
+    *"|$ssid|"*) return 0 ;;
+  esac
+  SEEN_NETS="$SEEN_NETS|$ssid|"
+  {
+    echo "network={"
+    echo "  ssid=\"$ssid\""
+    if [ -n "$psk" ]; then
+      echo "  psk=\"$psk\""
+    else
+      echo "  key_mgmt=NONE"
+    fi
+    echo "}"
+  } >> /tmp/wpa.conf
+  NET_COUNT=$((NET_COUNT + 1))
+}
+
+wifi_on() {
+  rfkill unblock wifi 2>/dev/null || true
+  rfkill unblock all 2>/dev/null || true
+  modprobe b43 2>/dev/null || modprobe b43legacy 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 40 ]; do
+    find_iface && break
+    sleep 0.5
+    i=$((i + 1))
+  done
+  [ -n "$IFACE" ] || { log "no apareció interfaz WiFi"; return 1; }
+  ip link set "$IFACE" up 2>/dev/null || true
+
+  {
+    echo "ctrl_interface=/run/wpa_supplicant"
+    echo "country=AR"
+    echo "update_config=0"
+  } > /tmp/wpa.conf
+  SEEN_NETS=""
+  NET_COUNT=0
+  add_net "$WIFI_SSID" "$WIFI_PSK"
+  for f in /run/notbook/wifi.tsv /data/state/wifi.tsv; do
+    [ -r "$f" ] || continue
+    while IFS="$(printf '\t')" read -r ssid psk; do
+      [ -n "$ssid" ] || continue
+      add_net "$ssid" "$psk"
+    done < "$f"
+  done
+  if [ "$NET_COUNT" -eq 0 ]; then
+    log "sin redes WiFi guardadas"
+    return 1
+  fi
+  log "WiFi: $IFACE ($NET_COUNT redes guardadas)"
+  wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf -D nl80211,wext 2>/dev/null || \
+    wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf 2>/dev/null || true
+  i=0
+  connected=0
+  while [ "$i" -lt 60 ]; do
+    if command -v wpa_cli >/dev/null 2>&1 && \
+       wpa_cli -i "$IFACE" status 2>/dev/null | grep -q 'wpa_state=COMPLETED'; then
+      connected=1; break
+    fi
+    if command -v iw >/dev/null 2>&1 && \
+       iw dev "$IFACE" link 2>/dev/null | grep -q 'Connected to'; then
+      connected=1; break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  if [ "$connected" != 1 ]; then
+    log "no pude asociar a ninguna red guardada"
+    return 1
+  fi
+  udhcpc -i "$IFACE" -n -q -t 8 -T 3 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+  return 0
+}
+
+wifi_off() {
+  find_iface || true
+  if [ -n "$IFACE" ]; then
+    killall udhcpc 2>/dev/null || true
+    killall wpa_supplicant 2>/dev/null || true
+    ip link set "$IFACE" down 2>/dev/null || true
+    sleep 1
+  fi
+  rmmod b43 2>/dev/null || true
+  rmmod b43legacy 2>/dev/null || true
+  rfkill block wifi 2>/dev/null || true
+  for led in /sys/class/leds/*; do
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo none > "$led/trigger" 2>/dev/null || true
+        echo 0 > "$led/brightness" 2>/dev/null || true ;;
+    esac
+  done
+  log "WiFi apagado"
+}
+
+eth_on() {
+  for d in /sys/class/net/eth* /sys/class/net/en*; do
+    if [ -e "$d" ]; then IFACE=${d##*/}; break; fi
+  done
+  [ -n "$IFACE" ] || return 1
+  log "ethernet: $IFACE"
+  ip link set "$IFACE" up
+  udhcpc -i "$IFACE" -n -q -t 5 -T 2 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+  return 0
+}
+
+WIFI_USED=0
+if wifi_on; then
+  WIFI_USED=1
+else
+  # si apareció wlan pero no asoció, apagarla antes de intentar ethernet
+  case "$IFACE" in
+    wlan*|wlp*) wifi_off ;;
+  esac
+  IFACE=""
+fi
+if [ -z "$IFACE" ]; then
+  eth_on || { log "sin red disponible"; exit 1; }
+fi
+
+# despertar disco si estaba dormido
+/usr/local/bin/notbook-disk wake >/dev/null 2>&1 || true
+mkdir -p /data/books
+log "rsync desde $URL"
+rsync -rt --no-perms --no-owner --no-group \
+  --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r \
+  --partial --timeout=30 "$URL" /data/books/ > /run/notbook/sync.log 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  sync
+  log "ok"
+else
+  log "error rsync ($rc)"
+fi
+
+[ "$WIFI_USED" = 1 ] && wifi_off
+exit "$rc"
