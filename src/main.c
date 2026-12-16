@@ -2428,8 +2428,8 @@ static void draw_icon_box(App *a, int icon, int x, int y) {
 static void draw_shortcut_row(App *a, int x, int y, int w, int icon, const char *key, const char *label) {
     Theme *t = &a->themes[a->theme];
     draw_icon_box(a, icon, x + 10, y);
-    draw_text(a, a->f_tiny, label, t->fg, x + 33, y + 3, w - 64, 0);
-    draw_text(a, a->f_tiny, key, t->muted, x + w - 4, y + 3, 30, 2);
+    draw_text(a, a->f_tiny, label, t->fg, x + 33, y + 3, w - 72, 0);
+    draw_text(a, a->f_tiny, key, t->muted, x + w - 12, y + 3, 28, 2);
 }
 
 static void draw_sidebar(App *a) {
@@ -2443,10 +2443,10 @@ static void draw_sidebar(App *a) {
     char pct[16];
     if (a->battery_present) snprintf(pct, sizeof pct, "%d%%", a->battery_pct);
     else snprintf(pct, sizeof pct, "--%%");
-    draw_text(a, a->f_h2, pct, t->fg, cx, 20, 0, 1);
+    draw_text(a, a->f_h2, pct, t->fg, cx, 34, 0, 1);
 
     int bw = 64, bh = 16;
-    int bx = cx - bw / 2, by = 58;
+    int bx = cx - bw / 2, by = 72;
     draw_outline_round(a->ren, bx, by, bw, bh, 3, t->muted, 255);
     fill_round_rect(a->ren, bx + bw + 1, by + bh / 4, 4, bh / 2, 1, t->muted, 255);
     if (a->battery_present && a->battery_pct > 0) {
@@ -2462,24 +2462,24 @@ static void draw_sidebar(App *a) {
         int tw = text_width(a->f_tiny, plugtxt);
         int total = 17 + 5 + tw;
         int sx = cx - total / 2;
-        draw_icon_plug(a->ren, sx, 84, t->accent);
-        draw_text(a, a->f_tiny, plugtxt, t->accent, sx + 22, 86, 0, 0);
+        draw_icon_plug(a->ren, sx, 98, t->accent);
+        draw_text(a, a->f_tiny, plugtxt, t->accent, sx + 22, 100, 0, 0);
     } else {
-        draw_text(a, a->f_tiny, plugtxt, t->muted, cx, 86, 0, 1);
+        draw_text(a, a->f_tiny, plugtxt, t->muted, cx, 100, 0, 1);
     }
 
-    fill_round_rect(a->ren, x + 14, 110, w - 28, 1, 0, t->border, 255);
+    fill_round_rect(a->ren, x + 14, 124, w - 28, 1, 0, t->border, 255);
 
     /* WiFi */
-    draw_icon_wifi(a->ren, cx, 134, a->wifi_up, a->wifi_up ? t->accent : t->muted);
+    draw_icon_wifi(a->ren, cx, 150, a->wifi_up, a->wifi_up ? t->accent : t->muted);
     draw_text(a, a->f_tiny, a->wifi_up ? "WiFi activo" : "WiFi apagado",
-              a->wifi_up ? t->accent : t->muted, cx, 142, 0, 1);
+              a->wifi_up ? t->accent : t->muted, cx, 158, 0, 1);
 
-    fill_round_rect(a->ren, x + 14, 164, w - 28, 1, 0, t->border, 255);
-    draw_text(a, a->f_tiny, "ATAJOS", t->muted, cx, 174, 0, 1);
+    fill_round_rect(a->ren, x + 14, 180, w - 28, 1, 0, t->border, 255);
+    draw_text(a, a->f_tiny, "ATAJOS", t->muted, cx, 190, 0, 1);
 
     static const SideKey lib_keys[] = {
-        { IC_MOVE, "Mover", "←→↑↓" }, { IC_READ, "Leer", "Enter" },
+        { IC_MOVE, "Mover", "←→" }, { IC_READ, "Leer", "Enter" },
         { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" },
         { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
         { IC_SUN, "Brillo", "[ ]" }, { IC_POWER, "Apagar", "Q" }
@@ -2505,7 +2505,7 @@ static void draw_sidebar(App *a) {
     } else {
         keys = reader_keys; nkeys = (int)(sizeof(reader_keys) / sizeof(reader_keys[0]));
     }
-    int ry = 198;
+    int ry = 212;
     for (int i = 0; i < nkeys; i++) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
     }
