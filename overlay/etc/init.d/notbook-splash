@@ -10,14 +10,17 @@ start() {
   mkdir -p /run/plymouth /run/notbook
   ebegin "Mostrando splash de notbook"
   /usr/sbin/plymouthd --mode=boot --graphical-boot --pid-file=/run/plymouth/pid \
-    --attach-to-session >/dev/null 2>&1 || true
-  sleep 0.3
-  /usr/bin/plymouth --show-splash >/dev/null 2>&1 || true
+    --attach-to-session </dev/null >/dev/null 2>&1 &
+  ( sleep 0.5; timeout 2 /usr/bin/plymouth --show-splash >/dev/null 2>&1 ) &
   eend 0
 }
 
 stop() {
   ebegin "Cerrando splash de notbook"
-  /usr/bin/plymouth --quit >/dev/null 2>&1 || true
+  timeout 2 /usr/bin/plymouth --quit >/dev/null 2>&1 || true
+  if [ -f /run/plymouth/pid ]; then
+    kill "$(cat /run/plymouth/pid 2>/dev/null)" 2>/dev/null || true
+    rm -f /run/plymouth/pid
+  fi
   eend 0
 }
