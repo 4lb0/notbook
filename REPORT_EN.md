@@ -637,3 +637,87 @@ always identifiable even when semantic versions match.
   `/run/notbook/wifi.tsv` for automatic connection. In debug mode WiFi is never
   turned off (`/etc/notbook/debug-mode`, overridden `notbook-wifi-off`,
   `notbook-wifi off` and `notbook-sync` keep the radio on).
+
+
+---
+
+# Iteration 3 — real HP Mini hardware validation results
+
+The real HP Mini 110-1000 was reached over SSH (WiFi `wlan0`, IP
+192.168.1.121) while booted from a live debug ISO. The internal disk system
+partition was then updated with a debug/development rootfs (normal app + SSH +
+WiFi always on) preserving `/dev/sda2` `/data`.
+
+## Observed hardware
+
+- Linux 7.3.9-0-lts i686, 1998 MB RAM, no swap.
+- Intel `i915gm` DRM driver; LVDS exposes only **1024x576** mode (app renders
+  with logical 1024x600 scaled by SDL to 1024x576). KMSDRM renderer:
+  `opengles2`.
+- Broadcom 4312 `b43` with firmware 666.2 connected to
+  `Pragmore / All Boys 2.4` using a password containing `!`; spaces, `/`, `.`
+  and `!` work through `localwifi`/`wifi.tsv` without extra escaping.
+- Storage: Seagate `ST9160314AS` 160 GB SATA (`sda1` 1 GB boot, `sda2` 148 GB
+  `/data`), scheduler `mq-deadline`, `read_ahead_kb=8192`; live USB SanDisk
+  Cruzer Blade.
+- `/mnt/live/ro/data/books` and `/data/books` both have 23 EPUBs; AI Engineering
+  matches size/mtime exactly (`29959016`, `1797369181`). App log on hardware:
+  `video=KMSDRM renderer=opengles2` and
+  `biblioteca: 23 libros (23 desde squashfs)`.
+- Initial WiFi failure was `rfkill: WLAN hard blocked` (physical wireless
+  switch/key off); after enabling it, WiFi connected successfully.
+
+## Hardware findings and fixes
+
+1. **SDL KMSDRM 1 ms polling (critical for idle CPU/battery):** real app idle
+   used ~5% CPU (~100 jiffies/10 s, ~800 voluntary context switches/s); an
+   isolated SDL test consumed ~15% in 6.5 s because KMSDRM lacks
+   `WaitEventTimeout` and SDL 2.32 falls back to `SDL_Delay(1ms)` polling.
+   Fixed by blocking `poll()` on duplicate keyboard `/dev/input/event*` fds
+   and draining events with `SDL_PollEvent`, with non-restarting `sigaction`
+   for instant signal wakeup. Hardware test binary: **0 CPU jiffies in 10 s**,
+   0–1 context switches/2 s, RSS unchanged (~108 MB), immediate SIGTERM exit.
+   (Physical/QEMU sendkey test pending on final ISO.)
+2. **`notbook-disk wake` did not wake the HDD:** cached 4 KB read of
+   `/dev/sda2` could be served from page cache; even `hdparm --read-sector 0`
+   could be served from drive cache in standby. Fixed to a random 4 KB
+   `O_DIRECT` read from the whole disk. Validated twice on hardware:
+   `standby -> active/idle`, zero sectors written.
+3. **Initramfs repeatedly mounted internal HDD on USB boot:** real dmesg showed
+   `sda1`/`sda2` ro mount/unmount 3 times at 3.20–4.86 s while waiting for USB
+   `sdb`. Fixed by skipping non-removable devices for the first 5 s when
+   `live_media=iso` (with fallback). Pending re-measure on next real boot.
+4. **HDD spindown/idle validated on hardware:** `notbook-disk off`
+   (`-B 127 -S 12`) put the drive in `standby` after 70 s, APM 127, no
+   `/proc/diskstats` changes. System idle ~99.8% in 10 s with debug console
+   paused. No-op `notbook-flush` while in `standby`: rc 0, still `standby`,
+   zero sectors written. App test dirty markers flushed `brightness` to
+   `/data/state/brightness` on SIGTERM.
+5. **Real boot timing (debug console ISO):** ready ~12 s from kernel start;
+   WiFi associated ~18.7 s per dmesg, network/SSH ready ~26 s (b43 firmware
+   load from USB + DHCP). QEMU timings not used.
+6. `read_ahead_kb=8192` on `sda` showed no amplification on small reads
+   (settings.json/EPUB read 20/32 KB whether readahead 8192 or 128), so it was
+   left unchanged. App RSS ~108 MB on hardware (Mesa/i915 + SDL + MuPDF) on
+   2 GB RAM.
+7. OpenSSH 10.6 `PerSourcePenalties` locked out the source IP after sessions
+   (`Not allowed at this time`); added `PerSourcePenalties no` in debug config.
+
+## Installed internal system
+
+`/dev/sda1` was updated with the debug/development rootfs
+(`notbook 0.4d`, build `261216-1651`) which starts the normal app on tty1 and
+keeps network + `sshd` in the background (Mac public key, local/saved WiFi
+always on). `/dev/sda2` (`/data`: books, state, settings) was preserved. The
+live USB is no longer needed to boot.
+
+## Manual hardware tests still pending
+
+- Reboot without USB; confirm installed boot, display, physical keyboard
+  navigation and SSH over WiFi.
+- Re-check dmesg on next USB boot that initramfs no longer mounts `sda1/sda2`
+  before finding USB, and measure time to usable library.
+- Validate keyboard/shortcuts with the new `poll()` input path on the final
+  app (QEMU sendkey or physical HP Mini).
+- Confirm battery spindown coexists with normal app (no debug-net/SSH) and
+  lid/suspend/low-battery still work.

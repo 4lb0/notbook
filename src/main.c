@@ -13,7 +13,10 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <ifaddrs.h>
+#include <linux/input.h>
 #include <net/if.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <math.h>
@@ -287,6 +290,72 @@ typedef struct {
 
 static volatile sig_atomic_t g_quit = 0;
 static const char *book_src_path(const Book *b);
+
+/* SDL2 KMSDRM no implementa WaitEventTimeout bloqueante: cae en un polling de
+   1 ms (miles de wakeups/s y ~5-15% CPU ocioso). Esperamos con poll() sobre
+   los dispositivos de teclado y dejamos que SDL_PollEvent procese los eventos. */
+#define MAX_INPUT_FDS 16
+static int g_input_fds[MAX_INPUT_FDS];
+static int g_ninput_fds = 0;
+
+static int evbit_set(const unsigned long *bits, int code) {
+    return (bits[code / (8 * sizeof(long))] >> (code % (8 * sizeof(long)))) & 1UL;
+}
+
+static void open_input_fds(void) {
+    g_ninput_fds = 0;
+    for (int n = 0; n < 32 && g_ninput_fds < MAX_INPUT_FDS; n++) {
+        char path[64];
+        snprintf(path, sizeof path, "/dev/input/event%d", n);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        unsigned long evbits[(EV_MAX / (8 * sizeof(long))) + 1];
+        unsigned long keybits[(KEY_MAX / (8 * sizeof(long))) + 1];
+        memset(evbits, 0, sizeof evbits);
+        memset(keybits, 0, sizeof keybits);
+        if (ioctl(fd, EVIOCGBIT(0, sizeof evbits), evbits) < 0 ||
+            !evbit_set(evbits, EV_KEY) ||
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keybits), keybits) < 0 ||
+            (!evbit_set(keybits, KEY_A) && !evbit_set(keybits, KEY_ENTER))) {
+            close(fd);
+            continue;
+        }
+        g_input_fds[g_ninput_fds++] = fd;
+    }
+}
+
+static void input_wait(int timeout_ms) {
+    struct pollfd pfds[MAX_INPUT_FDS];
+    for (int i = 0; i < g_ninput_fds; i++) {
+        pfds[i].fd = g_input_fds[i];
+        pfds[i].events = POLLIN;
+        pfds[i].revents = 0;
+    }
+    int r = poll(pfds, (nfds_t)g_ninput_fds, timeout_ms);
+    if (r > 0) {
+        for (int i = 0; i < g_ninput_fds; i++) {
+            if (!(pfds[i].revents & POLLIN)) continue;
+            char buf[512];
+            while (read(g_input_fds[i], buf, sizeof buf) > 0) {}
+        }
+    }
+}
+
+static void on_term_signal(int sig) {
+    (void)sig;
+    g_quit = 1;
+}
+
+static void install_term_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_term_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* sin SA_RESTART: interrumpe poll() al instante */
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+}
 
 static void logmsg(const char *fmt, ...) {
     va_list ap;
@@ -3825,14 +3894,15 @@ int main(int argc, char **argv) {
     app.last_flush_ms = SDL_GetTicks();
     app.next_power_ms = app.last_flush_ms;
 
-    /* Dejar que SDL maneje SIGINT/SIGTERM: los convierte en SDL_QUIT y
-       despierta SDL_WaitEventTimeout al instante (antes se demoraba hasta
-       el próximo timeout de 5-15 s al apagar/suspender). */
     ensure_dirs();
     init_themes(&app);
     load_settings(&app);
     load_saved_wifi(&app);
     if (init_sdl(&app) != 0) return 1;
+    if (!app.snapshot) {
+        open_input_fds();
+        install_term_signals();
+    }
 
     /* Presupuesto acotado de caché MuPDF: evita crecimiento sin límite en
        2 GB de RAM manteniendo capítulos/imágenes recientes en memoria. */
@@ -4024,7 +4094,13 @@ int main(int argc, char **argv) {
         if (timeout < 20) timeout = 20;
 
         SDL_Event ev;
-        if (SDL_WaitEventTimeout(&ev, (int)timeout)) {
+        if (g_ninput_fds > 0) {
+            input_wait((int)timeout);
+            while (SDL_PollEvent(&ev)) {
+                handle_event(&app, &ev);
+                if (g_quit) break;
+            }
+        } else if (SDL_WaitEventTimeout(&ev, (int)timeout)) {
             do {
                 handle_event(&app, &ev);
                 if (g_quit) break;

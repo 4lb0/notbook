@@ -735,3 +735,107 @@ qué ISO está booteada aunque compartan versión semántica.
   `/run/notbook/wifi.tsv` para conectar automáticamente. En modo debug la WiFi
   nunca se apaga (`/etc/notbook/debug-mode`, `notbook-wifi-off` override,
   `notbook-wifi off` y `notbook-sync` no apagan la radio).
+
+
+---
+
+# Iteración 3 — resultados de validación en HP Mini real
+
+La HP Mini 110-1000 estuvo accesible por SSH (WiFi `wlan0`, IP 192.168.1.121)
+booteando una ISO debug live; se hicieron mediciones y pruebas reales. El
+sistema quedó además instalado/actualizado en el disco interno con un rootfs
+debug/desarrollo (app normal + SSH + WiFi siempre activa).
+
+## Hardware real observado
+
+- BIOS/Linux: `Linux notbook 7.3.9-0-lts i686`, 1998 MB RAM, sin swap.
+- GPU: `i915 0000:00:02.0: Found i915gm ...` (driver i915; KMSDRM LVDS único
+  modo reportado: **1024x576**; la app dibuja lógica 1024x600 y SDL la escala a
+  1024x576).
+- WiFi: Broadcom 4312 (`b43-phy0`), firmware 666.2, asociado a
+  `Pragmore / All Boys 2.4`; el SSID con espacios/`/`/`.` y la contraseña con
+  `!` se conectaron correctamente (el archivo `localwifi`/`wifi.tsv` los
+  preserva; no hacen falta escapes adicionales para esos caracteres).
+- Disco: Seagate `ST9160314AS` 160 GB SATA (`sda1` notbook-boot 1 GB,
+  `sda2` notbook-data 148 GB), scheduler `mq-deadline`, `read_ahead_kb=8192`.
+  USB live: SanDisk Cruzer Blade (`sdb`, squashfs rootfs en loop0).
+- `/mnt/live/ro/data/books` y `/data/books`: 23 EPUB cada uno; AI Engineering
+  coincide exactamente (`29959016 bytes`, mtime `1797369181`). La app logueó
+  `biblioteca: 23 libros (23 desde squashfs)` y `video=KMSDRM
+  renderer=opengles2`.
+- El primer fallo de WiFi en hardware fue `rfkill: WLAN hard blocked`
+  (interruptor físico/tecla wireless apagado); al habilitarlo conectó sin
+  cambios de código. El fix de lock/marcas sigue evitando la carrera de
+  `notbook-wifi-off`.
+
+## Mediciones y problemas encontrados en hardware real
+
+1. **Polling de SDL KMSDRM (crítico para CPU/batería):**
+   - Medido en la app real: ~100 jiffies de CPU por 10 s (~5% de un núcleo) y
+     ~800 cambios de contexto voluntarios/s en biblioteca ociosa.
+   - Un test SDL aislado confirmó que `SDL_WaitEventTimeout` consume ~15% CPU
+     en 6.5 s porque KMSDRM no implementa `WaitEventTimeout` y SDL2.32 cae a
+     un loop de `SDL_Delay(1ms)`.
+   - **Corregido:** `src/main.c` espera con `poll()` bloqueante sobre fds
+     duplicados de `/dev/input/event*` (teclados) y luego drena eventos con
+     `SDL_PollEvent`; señales con `sigaction` sin `SA_RESTART` para despertar
+     `poll`. Validado en hardware con binario de prueba: **0 jiffies de CPU en
+     10 s**, 0–1 cambios de contexto voluntarios cada 2 s, RSS sin cambios
+     (~108 MB), salida por SIGTERM inmediata. (Pendiente: prueba de teclado
+     física/QEMU sendkey sobre la ISO final.)
+2. **`notbook-disk wake` no despertaba el HDD:**
+   - `dd` de 4 KB a `/dev/sda2` podía servirse de page cache; `hdparm
+     --read-sector 0 /dev/sda` podía servirse del caché interno del disco en
+     standby (observado en hardware: seguía `standby`).
+   - **Corregido:** lectura `O_DIRECT` de 4 KB (`dd if=/dev/sda ... iflag=direct
+     skip=<bloque aleatorio>`) al disco completo. Validado dos veces en
+     hardware: `standby -> active/idle`, `sectors_written_delta=0`.
+3. **Initramfs montaba el HDD repetidas veces en boot USB:**
+   - `dmesg` real mostró `sda1`/`sda2` montadas/desmontadas ro 3 veces entre
+     3.20 y 4.86 s mientras esperaba que apareciera el USB (`sdb`), antes de
+     encontrar `sdb1`.
+   - **Corregido:** con `live_media=iso` se omiten dispositivos no removibles
+     durante los primeros 5 s (fallback después). Pendiente de re-medir en
+     próximo boot real.
+4. **HDD spindown y reposo (validado en hardware):**
+   - `notbook-disk off` (`hdparm -B 127 -S 12`) deja el `ST9160314AS` en
+     `standby` tras 70 s; APM=127; `/proc/diskstats` sin cambios durante el
+     período (sin wakeups de ext4/journal/idle).
+   - Promedio idle del sistema (consola debug pausada): ~99.8% idle en 10 s,
+     disco sin I/O.
+   - `notbook-flush` sin marcas `.dirty` con disco en `standby`: rc=0, el
+     disco permanece en `standby` y `sectors_written_delta=0`.
+   - Pruebas de la app escribieron `brightness` en `/run/notbook`, el flush por
+     SIGTERM lo persistió en `/data/state/brightness` (marcas atómicas
+     funcionando en hardware).
+5. **Arranque real (ISO debug con consola):** `notbook-ready` ~12 s desde el
+   inicio del kernel; WiFi asociado ~18.7 s según dmesg, red/SSH listos ~26 s
+   (incluye carga b43/firmware desde USB y DHCP). QEMU no se usó para tiempos.
+6. **Otros:** el HDD reporta `read_ahead_kb=8192` (16.384 sectores), pero
+   lecturas chicas de `/data/state/settings.json` y de un EPUB leyeron los
+   mismos 20/32 KB con `readahead=8192` y con `128`; no se cambió sin
+   beneficio medido. La app usa ~108 MB RSS en hardware (Mesa/i915 + SDL +
+   MuPDF), apropiado para 2 GB.
+7. **OpenSSH 10.6 debug:** `PerSourcePenalties` por defecto bloqueaba la IP
+   fuente tras sesiones (banner `Not allowed at this time`); se agregó
+   `PerSourcePenalties no` a la config debug (sólo ISO debug/desarrollo).
+
+## Sistema instalado en disco interno
+
+Se actualizó `/dev/sda1` (`notbook-boot`) con el rootfs debug/desarrollo
+(`notbook 0.4d`, build `261216-1651`) que arranca la **app normal** en tty1 y
+mantiene en segundo plano red + `sshd` (clave pública de la Mac, WiFi local/
+guardada siempre activa), mientras `/dev/sda2` (`/data`: 23 libros, estado,
+configuración) quedó intacta. El USB live ya no es necesario para arrancar.
+
+## Pendientes manuales en hardware real
+
+- Reiniciar sin el USB y confirmar arranque del sistema instalado, pantalla,
+  teclado (navegación biblioteca/lector) y SSH por WiFi.
+- Re-medir en el próximo boot real que el initramfs ya no monta/desmonta
+  `sda1`/`sda2` al arrancar desde USB (dmesg), y tiempo a biblioteca usable.
+- Probar teclado/atajos sobre la app con el nuevo `poll()` de entrada (QEMU
+  sendkey o HP Mini física) y confirmar que todas las interacciones responden
+  sin latencia.
+- Confirmar en hardware que el spindown de batería convive con la app normal
+  (no debug-net/SSH) y que tapa/suspensión/batería baja siguen funcionando.

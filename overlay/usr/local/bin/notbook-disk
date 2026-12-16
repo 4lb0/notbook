@@ -39,8 +39,31 @@ case "$MODE" in
     hdparm -B 127 -S 12 "$dev" >/dev/null 2>&1 || true
     ;;
   wake)
-    # lectura mínima para despertar el disco sin escribir metadata
-    dd if="$dev" of=/dev/null bs=4096 count=1 2>/dev/null || true
+    # Despertar con una lectura O_DIRECT a un sector aleatorio del disco
+    # completo: evita page cache y que el caché interno del HDD sirva el
+    # sector 0 sin girar los platos. Sólo lectura, sin metadata.
+    base=${dev##*/}
+    link=$(readlink -f "/sys/class/block/$base" 2>/dev/null)
+    disk=$(basename "$(dirname "$link")" 2>/dev/null)
+    case "$disk" in
+      ''|'.'|'/'|'block'|'class') disk=${base%%[0-9]*} ;;
+    esac
+    full="/dev/$disk"
+    size=$(cat "/sys/class/block/$disk/size" 2>/dev/null)
+    if [ -n "$size" ] && [ "$size" -gt 1048576 ] 2>/dev/null; then
+      [ "$size" -gt 2000000000 ] && size=2000000000
+      sec=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+      sec=${sec%.*}
+      [ -n "$sec" ] || sec=1
+      off=$(( (size / 4) + (sec % 100000) * 131 % (size / 2) ))
+      blk=$((off / 8))
+      if ! dd if="$full" of=/dev/null bs=4096 count=1 skip="$blk" \
+             iflag=direct status=none 2>/dev/null; then
+        hdparm --read-sector 0 "$full" >/dev/null 2>&1 || true
+      fi
+    else
+      dd if="$full" of=/dev/null bs=4096 count=1 iflag=direct status=none 2>/dev/null || true
+    fi
     ;;
 esac
 exit 0

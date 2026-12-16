@@ -32,9 +32,26 @@ modprobe -q -a loop squashfs overlay isofs sr_mod cdrom sd_mod scsi_mod libata \
   nvme virtio_blk virtio_pci virtio_scsi mmc_core mmc_block sdhci sdhci_pci \
   vfat nls_cp437 nls_iso8859_1 ext4 2>/dev/null || true
 
+is_removable() {
+  case "$1" in
+    /dev/sr*) return 0 ;;
+    /dev/sd*|/dev/vd*)
+      name=${1#/dev/}; base=${name%%[0-9]*}
+      [ "$(cat "/sys/block/$base/removable" 2>/dev/null)" = "1" ] && return 0
+      ;;
+  esac
+  return 1
+}
+
+ALLOW_ALL=0
 find_media() {
   for dev in /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
     [ -b "$dev" ] || continue
+    # En live USB/ISO no montar el HDD interno mientras el medio removible
+    # todavía no apareció; si tras unos segundos no aparece, se prueba todo.
+    if [ "$WANT_MEDIA" = iso ] && [ "$ALLOW_ALL" = 0 ] && ! is_removable "$dev"; then
+      continue
+    fi
     if mount -o ro -t iso9660 "$dev" /media 2>/dev/null || mount -o ro "$dev" /media 2>/dev/null; then
       if [ -f /media/live/rootfs.squashfs ]; then
         if [ -z "$WANT_MEDIA" ]; then
@@ -56,6 +73,7 @@ tries=0
 until find_media; do
   tries=$((tries + 1))
   [ "$tries" -gt 100 ] && fail "no se encontró el medio con live/rootfs.squashfs"
+  if [ "$tries" -eq 50 ]; then ALLOW_ALL=1; fi
   echo "notbook: esperando el medio de arranque ($tries)..."
   if [ "$tries" -lt 10 ]; then sleep 0.1; else sleep 0.5; fi
 done

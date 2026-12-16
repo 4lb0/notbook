@@ -7,4 +7,5 @@ KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 UseDNS no
 PrintMotd no
+PerSourcePenalties no
 Subsystem sftp internal-sftp
