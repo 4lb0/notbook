@@ -37,8 +37,15 @@ Lector de EPUB minimalista para la HP Mini (Atom N270, 2 GB RAM, pantalla 1024×
 
 - Lector **RSS offline** (feeds descargados con la misma política de red on-demand y cacheados en `/data`, idealmente en formato legible por MuPDF).
 - **Compartir** artículos/libros.
-- Verificación en hardware real (ver *Pendientes*).
-- Renombre definitivo del proyecto.
+
+### Verificado en la HP Mini real
+
+Probado por el usuario en la netbook con fotos y sesiones reales:
+
+- Arranque BIOS desde el pendrive live con pantalla KMSDRM 1024×600 y teclado funcionando.
+- Biblioteca, lector, temas y barra de estado con batería %
+- Diálogo y apagado funcionando (`Q` → `Enter`); al quitar el pendrive tras la carga inicial la experiencia mejora notablemente (rootfs en caché de RAM).
+- La falla intermitente de pantalla (ruido/líneas) es un problema físico del flex/panel de esa unidad, no de software.
 
 ## Arquitectura
 
@@ -337,11 +344,13 @@ Proyecto nuevo, armado desde cero para la HP Mini. Reutiliza conocimiento y piez
 
 ## Pendientes
 
-- Verificar en hardware real:
-  - control de brillo por sysfs,
-  - suspender con la tapa y despertar,
-  - LED WiFi azul (apagado/encendido),
-  - rendimiento real en Atom N270 (paginado, re-layout, arranque),
-  - falla intermitente de pantalla (reemplazo de flex/panel).
+- A verificar en hardware real con la próxima ISO:
+  - firmware b43 / escaneo WiFi (`W`), apagado del LED azul y auto-conexión en primer arranque,
+  - importación de EPUBs desde pendrive USB (en boot y en caliente),
+  - instalador a HDD (extlinux + partición de datos),
+  - iconos/atajos nuevos de la barra lateral y ajustes de buscador/ir a página,
+  - suspensión manual (`Q` dentro del diálogo) y suspensión por tapa,
+  - control de brillo por sysfs.
+- Reemplazo físico del flex/panel por la falla intermitente de pantalla de la unidad actual.
 - Implementar RSS offline y compartir.
 - Actualizar `IDEAS.md` para reflejar lo ya implementado (notas, tamaño/interlineado, `G`/`C`, instalación en HDD, barra lateral con iconos, importación USB).
