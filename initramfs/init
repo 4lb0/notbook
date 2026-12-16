@@ -26,13 +26,11 @@ done
 # Sólo los controladores necesarios para encontrar el medio de arranque.
 # Evita escanear todo /sys por modalias y cargar módulos innecesarios
 # (GPU, red, sonido, etc.) en cada arranque.
-for m in loop squashfs overlay isofs sr_mod cdrom sd_mod scsi_mod libata \
-         ahci ata_piix ata_generic usbcore ehci_hcd ehci_pci ohci_hcd \
-         uhci_hcd xhci_hcd xhci_pci usb_storage uas \
-         nvme virtio_blk virtio_pci virtio_scsi mmc_core mmc_block sdhci sdhci_pci \
-         vfat nls_cp437 nls_iso8859_1 ext4; do
-  modprobe -q "$m" 2>/dev/null
-done
+modprobe -q -a loop squashfs overlay isofs sr_mod cdrom sd_mod scsi_mod libata \
+  ahci ata_piix ata_generic usbcore ehci_hcd ehci_pci ohci_hcd \
+  uhci_hcd xhci_hcd xhci_pci usb_storage uas \
+  nvme virtio_blk virtio_pci virtio_scsi mmc_core mmc_block sdhci sdhci_pci \
+  vfat nls_cp437 nls_iso8859_1 ext4 2>/dev/null || true
 
 find_media() {
   for dev in /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
@@ -57,9 +55,9 @@ find_media() {
 tries=0
 until find_media; do
   tries=$((tries + 1))
-  [ "$tries" -gt 60 ] && fail "no se encontró el medio con live/rootfs.squashfs"
+  [ "$tries" -gt 100 ] && fail "no se encontró el medio con live/rootfs.squashfs"
   echo "notbook: esperando el medio de arranque ($tries)..."
-  sleep 1
+  if [ "$tries" -lt 10 ]; then sleep 0.1; else sleep 0.5; fi
 done
 
 mount -t squashfs -o loop,ro /media/live/rootfs.squashfs /ro || fail "no pude montar rootfs.squashfs"

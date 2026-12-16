@@ -34,11 +34,13 @@ case "$MODE" in
     hdparm -B 254 -S 0 -W 1 "$dev" >/dev/null 2>&1 || true
     ;;
   off)
-    hdparm -B 1 -S 12 "$dev" >/dev/null 2>&1 || true
+    # APM 127 permite el spindown pero evita el nivel 1 (parking de cabezales
+    # demasiado agresivo); -S 12 = 60 s de inactividad.
+    hdparm -B 127 -S 12 "$dev" >/dev/null 2>&1 || true
     ;;
   wake)
-    # escribe algo mínimo para despertar el disco sin cambiar la política
-    touch /data/state/.wake 2>/dev/null || true
+    # lectura mínima para despertar el disco sin escribir metadata
+    dd if="$dev" of=/dev/null bs=4096 count=1 2>/dev/null || true
     ;;
 esac
 exit 0

@@ -280,3 +280,246 @@ hardware real):
   de los 23 libros y arma initramfs/squashfs/ISO.
 - Al probar en QEMU: `make run-headless` y `out/serial.log` para logs de la app
   (`/var/log/notbook.log` dentro de la VM).
+
+---
+
+# Iteración 2 — segunda pasada de rendimiento
+
+Alcance: continuar sobre la iteración 1 (commit `97e338c`), sin rehacer sus
+mecanismos. Se mantiene la limitación de hardware: no hubo acceso a la HP Mini
+real; las mediciones nuevas son en el mismo entorno Docker `linux/386` con SDL
+dummy/software, salvo donde se indica benchmark offscreen/OpenGL, y una prueba
+funcional de arranque completo en QEMU TCG con KMSDRM/llvmpipe.
+
+## Hallazgos nuevos de la auditoría
+
+1. **Bug de persistencia en el flush incremental (iteración 1).** `cp -au` de
+   BusyBox compara mtime con granularidad de segundos. Si una página se
+   guardaba en el mismo segundo que el flush anterior, el archivo nuevo se
+   omitía (`source mtime == dest mtime`) y podía quedar sin persistir
+   indefinidamente. Además, un flush sin cambios seguía recorriendo
+   `/data/state` y un `cp -au` global no distinguía bien reloj/RTC atrasado.
+2. **Libros incluidos leídos desde `/data` (HDD de datos).** En instalación o
+   live con partición de datos, el EPUB se abría desde `/data/books` en ext4.
+   Aunque las cachés de layout/portadas estaban en SquashFS, cada capítulo
+   nuevo podía despertar el HDD. En live USB, el SquashFS está en el pendrive y
+   el HDD de datos podía quedar dormido si se sirve todo desde SquashFS.
+3. **Cambio de libro reciente todavía tocaba disco.** Al reabrir un documento
+   de la LRU se volvían a leer el outline cache y a verificar el acelerador en
+   disco; además, la primera apertura de un capítulo no visitado dependía de
+   la page cache del kernel sin calentar.
+4. **Hitches de CPU en la biblioteca.** `ellipsize()` hacía una búsqueda lineal
+   carácter por carácter con `TTF_SizeUTF8` (O(n²) en títulos largos): el
+   primer frame de biblioteca costaba ~465 ms en el contenedor y pasar de
+   página en la grilla ~108/245/85 ms. Las portadas no visibles se cargaban
+   recién al recorrer la biblioteca (más I/O y frame lento).
+5. **Render GL con textura RGB24.** En el camino real KMSDRM/GLES2 se subían
+   texturas RGB24 de 3 bytes/fila (700×3 no alineado a 4); en un benchmark
+   offscreen/OpenGL (llvmpipe en contenedor) actualizar+pintar una página
+   costaba ~61,8 ms con RGB24 contra ~35,7 ms con ARGB8888 (~1,7×).
+6. **Apagado lento por señales.** `signal()` con `SA_RESTART` no despertaba
+   `SDL_WaitEventTimeout`: un SIGTERM tardaba hasta 14,5 s (timeout de 15 s)
+   en salir y flushear. SDL ya convierte SIGINT/SIGTERM en `SDL_QUIT` y
+   despierta el loop al instante.
+7. **Arranque todavía con esperas evitables.** `udev-settle` en sysinit
+   esperaba a todos los dispositivos; `notbook-splash` dependía de él.
+   `initramfs` hacía 25 `modprobe` separados y esperaba de a 1 s si el medio
+   tardaba unos ms. El cmdline por defecto escribía logs de kernel a
+   `ttyS0,115200`. Al reanudar directamente el último libro, `show_busy`
+   dibujaba/cargaba la biblioteca y sus 8 portadas detrás del diálogo.
+8. **Wakeups y polling restantes.** El loop seguía consultando el sello USB
+   cada 5 s también mientras se leía; las encuestas de batería eran cada 15 s.
+   `notbook-disk wake` escribía metadata (`touch`) sólo para despertar el HDD;
+   `notbook-disk off` usaba APM nivel 1 (parking de cabezales muy agresivo).
+9. **Prefetch cruzando capítulo.** Al llegar al final de un capítulo, el
+   prefetch del siguiente podía maquetar el capítulo nuevo en el hilo de UI
+   inmediatamente después de presentar el frame, bloqueando teclas (Esc, C, …)
+   durante ese tiempo.
+
+## Cambios implementados (iteración 2)
+
+### Persistencia y HDD
+
+- **Marcas explícitas de cambio**: la app (`write_atomic`, portadas, acelerador,
+  outline, índice, progreso, settings, last, wifi, sync_url) y
+  `notbook-brightness` crean `/run/notbook/.dirty/<clave>` con la ruta relativa
+  después de escribir el archivo. `notbook-flush` mueve las marcas a un
+  directorio de proceso (`.flushing.$$`), copia sólo esos archivos a
+  `/data/state` y sincroniza con `sync -f /data/state`; si no hay marcas sale
+  sin tocar `/data`. Las marcas nuevas que aparecen durante el flush quedan
+  para el siguiente; se recuperan directorios `.flushing.*` de un flush
+  interrumpido. Se elimina la dependencia de mtime/segundos y el flush sin
+  cambios ya no despierta el HDD.
+- **Libros incluidos desde SquashFS**: `Book.src` usa
+  `/mnt/live/ro/data/books/<archivo>` (SquashFS ro del initramfs) cuando su
+  tamaño y mtime coinciden con `/data/books/<archivo>`; si no coincide (libro
+  del usuario o reemplazado), usa `/data/books`. El índice/progreso siguen
+  usando la ruta lógica `/data/books/...`, sin romper cache ni bookmarks.
+- **Page cache warming acotado**: al abrir un libro que no viene de la LRU se
+  hace `posix_fadvise(SEQUENTIAL + WILLNEED)` sobre hasta 64 MB del EPUB para
+  que los próximos capítulos se lean de RAM y el HDD pueda dormir; en libros
+  mayores se calienta el primer tramo de 64 MB. Es asíncrono en kernel y no
+  aumenta el RSS de la app.
+- **Outline y acelerador viajan con la LRU de documentos**: al guardar un
+  documento se copia su outline resuelto; al reabrirlo desde caché se reutiliza
+  sin `load_outline()` ni `ensure_accel_saved()` (cero accesos a archivos de
+  caché al cambiar entre libros recientes). La página se renderiza desde el
+  documento/HTML ya en memoria o page cache.
+- **Portadas incluidas precargadas**: tras el primer frame se cargan en texturas
+  las portadas de `/usr/share/notbook/covers` que falten (15 adicionales;
+  ~17 ms y ~1,3 MB RSS en contenedor), evitando seek/hitch al recorrer la
+  biblioteca más tarde.
+- **Política de disco**: `notbook-disk off` pasa de `-B 1 -S 12` a
+  `-B 127 -S 12` (permite spindown a los 60 s sin el APM más agresivo);
+  `wake` hace una lectura de 4 KB del dispositivo en vez de `touch` (sin
+  escritura de metadata). `notbook-sync` sigue despertando antes de rsync.
+- **Flush async y errores**: `reap_children()` revisa el estado del flush en
+  segundo plano y vuelve a marcar `dirty` si falla.
+
+### Renderizado, texto y MuPDF
+
+- **Texturas de página BGRA/ARGB8888**: el pixmap MuPDF se crea con
+  `fz_device_bgr` + alpha (4 bytes) y la textura SDL usa
+  `SDL_PIXELFORMAT_ARGB8888`, eliminando la conversión RGB24→RGBA en GLES2.
+  Verificado visualmente (mismos colores/píxeles en preview) y medido en
+  offscreen/OpenGL (35,7 ms vs 61,8 ms por actualización+frame).
+- **`ellipsize()` con búsqueda binaria** sobre límites UTF-8 en vez de recortar
+  carácter por carácter con `TTF_SizeUTF8`: primera biblioteca ~465→~220 ms;
+  frames de páginas de grilla ~108/245/85→~7 ms tras precarga.
+- **Precarga de textos de biblioteca** (hasta 64 libros): títulos y autores se
+  renderizan a la caché de texturas justo tras las portadas (~35 ms), para que
+  cambiar de página en la grilla no haga shaping al vuelo.
+- **Prefetch de capítulo diferido**: si la página vecina cruza de capítulo
+  (`fz_location_from_page_number` con contadores del acelerador) el prefetch se
+  programa ~250 ms después del cambio de página; si llega una tecla antes, se
+  atiende sin bloquearse y el prefetch se recalcula. Dentro del mismo capítulo
+  sigue siendo inmediato.
+
+### Arranque y actividad en segundo plano
+
+- **`udev-settle` eliminado del arranque**: se saca del runlevel sysinit y de
+  las dependencias de `notbook-data` y `notbook-splash`. El splash espera como
+  máximo 2 s (pasos de 50 ms) a `/dev/dri/card0` y se omite si no aparece;
+  `notbook-data` sólo ordena `after udev-trigger`. `localmount`/nodos de
+  bloque ya existen desde initramfs; probado en QEMU completo.
+- **Initramfs**: un solo `modprobe -q -a` para todos los módulos necesarios;
+  reintentos de `find_media` cada 100 ms las primeras 10 veces (antes 1 s).
+- **Cmdline**: se quita `console=ttyS0,115200` de las opciones normales
+  (live e instalada) y se agrega `loglevel=3`; `notbook (logs)`/`debug`
+  conservan la consola serie para diagnóstico.
+- **Reanudar último libro sin dibujar la biblioteca detrás**: al arrancar con
+  `last`, se muestra el diálogo de apertura sobre el placeholder del lector;
+  no se cargan portadas/textos de biblioteca en ese camino. Al volver a la
+  biblioteca las portadas ya se precargan en background tras el primer frame.
+- **Loop**: el sello USB se consulta cada 5 s sólo en modo biblioteca; al
+  volver del lector se revisa una vez. En lectura el timeout pasa a 30 s
+  (`BATTERY_POLL_MS`); sin redibujos periódicos.
+- **Señales**: se dejan de instalar handlers propios de SIGTERM/SIGINT/SIGHUP;
+  SDL convierte SIGTERM/SIGINT en `SDL_QUIT` y despierta el wait. Salida por
+  SIGTERM: ~14,5 s → ~0,14 s en contenedor.
+- **Instalador**: la confirmación ahora pide `s` (acepta `s`/`S`) en vez de
+  `SI`; README actualizado.
+
+## Mediciones iteración 2 (mismo entorno equivalente, NO hardware real)
+
+Bench principal (23 libros, SDL dummy/software; después incluye caché de build):
+
+| Métrica | Iteración 1 | Iteración 2 |
+|---|---:|---:|
+| Init SDL+fuentes | 90,2 ms | 81,2 ms |
+| `rescan_library` | 8,8 ms | 6,2 ms |
+| Primer frame de biblioteca | 374,7 ms | **222,7 ms** |
+| Frame tibio de biblioteca | 11,6 ms | **6,6 ms** |
+| Abrir *AI Engineering* (1.137 págs.) | 156,9 ms | **133,4 ms** |
+| Frame tibio de lector | 20,1 ms | 19,3 ms |
+| Página siguiente (prefetch listo) | 3,2 ms | 3,4 ms (ruido) |
+| Página anterior | 2,5 ms | 2,8 ms (ruido) |
+| `save_progress()` | 0,18 ms | 0,09 ms |
+| RSS/HWM final (2 docs en LRU) | 55,0 MB | 55,4 MB |
+| Reabrir libro reciente desde LRU | 24,0 ms | **20,3 ms** |
+
+Mediciones específicas iteración 2:
+
+| Prueba | Antes (iteración 1 / inicio iter2) | Después |
+|---|---:|---:|
+| Primer frame biblioteca (`bench_cover`, 23 libros) | 464,8 ms | **219,5 ms** |
+| Pasar página grilla 0 / 1 / 2 | 108,0 / 244,6 / 85,3 ms | **6,9 / 7,2 / 6,3 ms** |
+| Precarga portadas restantes (15) | — | 17,2 ms, +1,3 MB RSS |
+| Precarga textos título/autor | — | 34,6 ms |
+| Textura página GL offscreen: RGB24 vs ARGB8888 | 61,8 ms | **35,7 ms** (~1,7×) |
+| Flush con actualización en el mismo segundo | se omitía (bug) | **copiada OK** |
+| Flush sin cambios | recorría estado | **no toca `/data` (mtime intacto)** |
+| Recuperación de flush interrumpido | — | **OK** |
+| Salida ante SIGTERM | ~14.465 ms | **~138 ms** |
+
+Notas:
+- El frame tibio de biblioteca y los frames de grilla incluyen iconos/textos ya
+  cacheados; la mejora de `ellipsize` y precarga elimina los picos de CPU al
+  entrar a la biblioteca y al cambiar de página.
+- El benchmark offscreen/OpenGL mide 30 iteraciones de `UpdateTexture +
+  RenderClear + RenderCopy + RenderPresent` de una página 700×528; en el
+  renderer software dummy RGB24 sigue siendo más rápido, pero KMSDRM sólo
+  dispone de EGL/GLES2 (no window framebuffer en SDL KMSDRM), por lo que el
+  camino de producción usa ARGB8888.
+- Se validó la ISO nueva con QEMU (TCG, KMSDRM/llvmpipe, 1024×600): arranca sin
+  `udev-settle`, muestra la biblioteca/último libro y renderiza el lector con
+  tema y barra lateral correctos. Los tiempos de arranque QEMU no representan
+  a la HP Mini.
+
+## Comportamiento HDD esperado tras iteración 2
+
+- Biblioteca/lectura de libros incluidos: EPUB desde SquashFS (o page cache ya
+  calentada); portadas/textos en RAM; outline/acelerador en memoria al cambiar
+  entre libros recientes de la LRU; estado vivo en tmpfs. El único acceso a
+  `/data` durante lectura en batería debería ser el flush crítico (tapa,
+  suspensión, batería baja, apagado) o la salida, y sólo si hay marcas `.dirty`.
+- Cierre de tapa sin cambios: `notbook-flush` no abre `/data/state` para
+  escribir ni hace `sync`, por lo que no despierta el HDD; si hay progreso
+  nuevo, copia sólo los JSON/marcas modificados y sincroniza `/data`.
+- `notbook-disk wake` ya no escribe metadata; `notbook-import-usb` sin pendrive
+  no toca `/data`; `evmon` sigue en inotify sin polling.
+
+## Validación pendiente en hardware real (iteración 2)
+
+1. Confirmar con `iostat`/`blktrace`/`powertop` (fuera de la imagen final) que
+   durante lectura de un libro incluido el HDD queda dormido tras el spindown
+   y no hay wakeups de ext4/journal, udev, OpenRC ni del loop.
+2. Verificar en la netbook la posición `-B 127 -S 12` de `notbook-disk` (que el
+   disco efectivamente haga spindown a los 60 s y no aumente start/stop cycles)
+   y el `dd` de wake en el dispositivo real.
+3. Medir el efecto real de `posix_fadvise(WILLNEED)` en HDD/USB y del límite de
+   64 MB; confirmar que no compite con el primer frame ni con el layout del
+   capítulo 0.
+4. Confirmar que `/mnt/live/ro/data/books` existe y coincide en mtime/tamaño en
+   live USB e instalación HDD reales (copias con `cp -a`), y que los libros
+   sincronizados/reemplazados siguen usando `/data/books`.
+5. Probar arranque real sin `udev-settle`: teclado/tapa/brillo (evmon),
+   `/data` label y `/dev/dri/card0` en la HP Mini; medir tiempo hasta splash y
+   hasta biblioteca con y sin plymouth.
+6. Comparar en 945GM el render `opengles2` actual con ARGB8888 vs RGB24
+   (esperado: menos CPU/copia) y confirmar que el render target de la barra
+   lateral funciona estable; medir si llvmpipe o i915 es el driver efectivo.
+7. Validar apagado/suspensión/cierre de tapa con flush por marcas, batería baja
+   y SIGTERM de OpenRC; confirmar que no se pierde progreso ni queda `.flushing`.
+8. Repetir pruebas funcionales completas en hardware: WiFi/rsync, importación
+   USB, instalador con confirmación `s`, cambio de tema/tamaño/interlineado y
+   bookmark layout-independiente.
+
+## Limitaciones restantes (iteración 2)
+
+- Un EPUB de usuario importado sin acelerador/outline todavía paga el reflow
+  completo de todos los capítulos la primera vez (luego queda cacheado y las
+  aperturas siguientes son rápidas). No se implementó layout incremental/lazy
+  por complejidad y riesgo sin hardware para medir; queda como candidato si la
+  primera apertura de libros nuevos resulta molesta en la netbook.
+- `/data` se monta `rw` al arranque; el journal ext4 (`commit=60`) puede
+  despertar el HDD una vez por metadata de montaje. Evaluar montaje `ro` con
+  remount `rw` sólo para escrituras requiere validación de recuperación tras
+  corte de energía.
+- El store MuPDF de 128 MB no mostró presión (RSS ~55 MB con 2 documentos);
+  EPUB de usuario muy grandes con imágenes podrían evictar capítulos y
+  re-maquetar al volver atrás.
+- La LRU de 2 documentos se mantuvo (RSS medido bajo); ampliarla no mostró
+  necesidad con los libros de prueba.
+- Sigue sin haber notas en el código actual (eliminadas en `9390b22`); no se
+  reintrodujeron.

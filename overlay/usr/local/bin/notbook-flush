@@ -1,8 +1,14 @@
 #!/bin/sh
-# Vuelca el estado volátil (/run/notbook, en RAM) al disco de datos y sincroniza.
-# Se llama en: cierre de tapa, batería baja, apagado, sync y periódicamente con AC.
+# Vuelca a /data/state sólo los archivos modificados desde el último flush.
+# La app (y notbook-brightness) crean marcas en /run/notbook/.dirty después
+# de cada escritura atómica; así no dependemos de mtime (reloj/RTC) y un
+# cierre de tapa sin cambios no toca el HDD.
+# Se llama en: cierre de tapa, batería baja, apagado, sync y periódicamente
+# con AC.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-[ -d /run/notbook ] || exit 0
+RUN=/run/notbook
+DIRTY=$RUN/.dirty
+[ -d "$RUN" ] || exit 0
 if ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
   exit 0
 fi
@@ -11,9 +17,60 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>/run/notbook-flush.lock
   flock 9
 fi
-mkdir -p /data/state
-# Sólo copiar archivos nuevos o modificados (portadas/índice sin cambios no
-# se reescriben en el HDD) y sincronizar únicamente el sistema de /data.
-cp -au /run/notbook/. /data/state/ || exit 1
+mkdir -p "$DIRTY" /data/state
+
+# Recuperar marcas de un flush anterior interrumpido.
+for old in "$RUN"/.flushing.*; do
+  [ -d "$old" ] || continue
+  mv "$old"/* "$DIRTY"/ 2>/dev/null || true
+  rmdir "$old" 2>/dev/null || true
+done
+
+PROC="$RUN/.flushing.$$"
+rm -rf "$PROC"
+mkdir -p "$PROC"
+
+# Mover las marcas actuales fuera de .dirty antes de copiar: si la app escribe
+# y marca el mismo archivo mientras copiamos, la marca nueva queda para el
+# próximo flush.
+any=0
+for m in "$DIRTY"/*; do
+  [ -f "$m" ] || continue
+  base=${m##*/}
+  if mv "$m" "$PROC/$base" 2>/dev/null; then
+    any=1
+  fi
+done
+if [ "$any" = 0 ]; then
+  rmdir "$PROC" 2>/dev/null || true
+  exit 0
+fi
+
+rc=0
+for m in "$PROC"/*; do
+  [ -f "$m" ] || continue
+  rel=$(cat "$m" 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$rel" in
+    ''|/*|*..*|*//*) rm -f "$m"; continue ;;
+  esac
+  src="$RUN/$rel"
+  dst="/data/state/$rel"
+  if [ ! -f "$src" ]; then
+    rm -f "$m"
+    continue
+  fi
+  dstdir=${dst%/*}
+  mkdir -p "$dstdir" 2>/dev/null || true
+  if cp -a "$src" "$dst" 2>/dev/null; then
+    rm -f "$m"
+  else
+    rc=1
+    mv "$m" "$DIRTY/" 2>/dev/null || true
+  fi
+done
+rmdir "$PROC" 2>/dev/null || true
+
+# Sincronizar solamente el sistema de archivos de /data.
 sync -f /data/state 2>/dev/null || sync
+[ "$rc" = 0 ] || exit 1
 exit 0

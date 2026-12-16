@@ -108,11 +108,12 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
 
 ### Estado y persistencia
 
-- `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `cache/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
-- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y cada 120 s con AC, de forma asíncrona e incremental: sólo archivos modificados y `sync -f` sobre `/data`).
+- `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `cache/`, `.dirty/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
+- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y cada 120 s con AC, de forma asíncrona e incremental). Cada escritura atómica deja una marca en `/run/notbook/.dirty/`; el flush copia sólo esos archivos (sin depender de mtime/RTC) y sincroniza `/data` con `sync -f`; si no hay cambios no toca el HDD.
 - Progreso: `progress/<id>.json` con `bookmark` (MuPDF), `page`, `total` y firma de layout (`fs`, `lh`, `lv`).
 - Caché de layout: `/usr/share/notbook/cache` (precomputada en build para los libros incluidos) y `/data/state/cache` (libros nuevos/sincronizados); contiene el acelerador EPUB de MuPDF (conteo de páginas por capítulo) y el outline con páginas resueltas. Se lee directo de esas ubicaciones, sin copiarse a tmpfs en el arranque.
-- Al arrancar sin estado previo, `notbook-data-mount` copia el índice precomputado desde `/usr/share/notbook`; las portadas se leen bajo demanda. La importación USB de arranque y el apagado de WiFi corren en segundo plano después de marcar `/run/notbook-ready`.
+- Libros incluidos: si la copia en SquashFS (`/mnt/live/ro/data/books`) coincide en tamaño/mtime con `/data/books`, la app lee el EPUB desde SquashFS (en live USB no toca el HDD de datos). Al abrir un libro se calienta en page cache del kernel el EPUB completo (hasta 64 MB) y se precargan portadas/textos de la biblioteca y el outline junto al documento en la LRU, para que la lectura y el cambio entre libros recientes no despierten el HDD.
+- Al arrancar sin estado previo, `notbook-data-mount` copia el índice precomputado desde `/usr/share/notbook`; las portadas se leen bajo demanda y luego se precargan en RAM tras el primer frame. La importación USB de arranque y el apagado de WiFi corren en segundo plano después de marcar `/run/notbook-ready`.
 - Ver [PERFORMANCE.md](PERFORMANCE.md) para la auditoría de rendimiento, decisiones específicas de HDD, mediciones antes/después y lista de validación en hardware real; [REPORT_EN.md](REPORT_EN.md) contiene el informe completo de cambios en inglés.
 
 ## Requisitos
@@ -194,7 +195,7 @@ Se pueden sobreescribir `ISO=...` y `DATA=...` para usar otras imágenes. En hea
    - **notbook (logs)** → consola de diagnóstico.
 2. La opción de instalación ejecuta `/usr/local/bin/notbook-install`:
    - Detecta el disco interno no removible (descarta USB y el medio de arranque).
-   - Pide escribir `SI` para confirmar (o `--yes` / `notbook.install=force`).
+   - Pide escribir `s` para confirmar (o `--yes` / `notbook.install=force`).
    - Reparticiona con `sfdisk` en DOS: partición 1 de 1 GB (`notbook-boot`, ext4, `extlinux` + `/boot/vmlinuz`, `/boot/initramfs`, `/live/rootfs.squashfs`, `extlinux.conf`) y partición 2 con el resto (`notbook-data`, ext4, `books/` y `state/`).
    - Copia los EPUB del live a `/data/books` y la caché inicial de índice/portadas, además de `wifi.tsv`/`settings.json` si ya existían en `/run/notbook`.
 3. Al terminar, sacar el pendrive/ISO y reiniciar.
@@ -293,9 +294,9 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 
 ## Energía y estado
 
-- `notbook-flush`: copia sólo archivos nuevos/modificados de `/run/notbook` a `/data/state` (`cp -au`) y sincroniza `/data` (`sync -f`), serializado con `flock`.
+- `notbook-flush`: copia sólo los archivos marcados en `/run/notbook/.dirty/` hacia `/data/state` y sincroniza `/data` (`sync -f`), serializado con `flock`; sin cambios no escribe en el HDD.
 - `notbook-data-mount start|stop`: monta el disco `notbook-data` (o el legacy `ereader-data`) en `/data`, restaura estado a `/run/notbook`, siembra índice/portadas, importa EPUBs de pendrives USB, apaga WiFi y marca `/run/notbook-ready`; al parar hace flush y desmonta.
-- `notbook-disk`: política del HDD con `hdparm`. Con AC (`auto` → `on`): disco siempre activo (`-B 254 -S 0 -W 1`). Con batería (`off`): APM agresivo y spindown a los 60 s (`-B 1 -S 12`). `wake` despierta el disco antes de escribir.
+- `notbook-disk`: política del HDD con `hdparm`. Con AC (`auto` → `on`): disco siempre activo (`-B 254 -S 0 -W 1`). Con batería (`off`): APM moderado que permite spindown y standby a los 60 s (`-B 127 -S 12`). `wake` despierta el disco con una lectura mínima (sin escribir metadata).
 - `notbook-power lid|suspend`: despierta disco, flush + sync y suspende (`echo mem > /sys/power/state`). `poweroff`: flush + sync + apagado.
 - `notbook-evmon`: lee `/dev/input/event*`; tapa cerrada → `notbook-power lid`; teclas de brillo → `notbook-brightness ±10`; botón de encendido → `notbook-power poweroff`.
 - Batería baja (≤10% descargando): la app guarda estado y suspende.

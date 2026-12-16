@@ -42,9 +42,10 @@ echo "Se va a BORRAR TODO el contenido de este disco."
 echo "Se instalarán: sistema live en partición 1 (1 GB) y datos en partición 2 (resto)."
 
 if [ "$2" != "--yes" ] && ! grep -q 'notbook.install=force' /proc/cmdline; then
-  printf 'Escribí SI para continuar: '
+  printf 'Escribí s para continuar: '
   read ans
-  [ "$ans" = "SI" ] || die "cancelado por el usuario"
+  version_norm=$(printf '%s' "$ans" | tr 'A-Z' 'a-z')
+  [ "$version_norm" = "s" ] || die "cancelado por el usuario"
 fi
 
 for p in "$TARGET"?*; do
@@ -102,7 +103,7 @@ TIMEOUT 20
 PROMPT 0
 LABEL notbook
   KERNEL /boot/vmlinuz
-  APPEND initrd=/boot/initramfs live_media=hdd quiet splash nowatchdog mitigations=off console=ttyS0,115200 console=tty1
+  APPEND initrd=/boot/initramfs live_media=hdd quiet splash loglevel=3 nowatchdog mitigations=off console=tty1
 LABEL debug
   KERNEL /boot/vmlinuz
   APPEND initrd=/boot/initramfs live_media=hdd nowatchdog mitigations=off console=ttyS0,115200

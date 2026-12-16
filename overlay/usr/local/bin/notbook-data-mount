@@ -15,8 +15,8 @@ find_dev() {
 }
 
 start() {
-  mkdir -p /run/notbook/progress /run/notbook/covers /run/notbook/cache /data
-  chmod 755 /run/notbook /run/notbook/progress /run/notbook/covers /run/notbook/cache
+  mkdir -p /run/notbook/progress /run/notbook/covers /run/notbook/cache /run/notbook/.dirty /data
+  chmod 755 /run/notbook /run/notbook/progress /run/notbook/covers /run/notbook/cache /run/notbook/.dirty
   dev=$(find_dev)
   if [ -n "$dev" ] && ! grep -q ' /data ' /proc/mounts; then
     # commit=60 agrupa metadatos; init_itable=0 evita la inicialización de

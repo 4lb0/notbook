@@ -73,7 +73,7 @@ else
 fi
 
 say "Servicios OpenRC"
-for s in devfs dmesg udev udev-trigger udev-settle notbook-splash; do svc $s sysinit; done
+for s in devfs dmesg udev udev-trigger notbook-splash; do svc $s sysinit; done
 for s in modules sysctl hostname bootmisc seedrng localmount; do svc $s boot; done
 for s in notbook-data notbook-evmon; do svc $s default; done
 for s in mount-ro killprocs savecache; do svc $s shutdown; done

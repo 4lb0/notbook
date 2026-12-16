@@ -13,8 +13,9 @@ case "${1:-}" in
 esac
 [ "$cur" -lt 5 ] && cur=5
 [ "$cur" -gt 100 ] && cur=100
-mkdir -p /run/notbook
+mkdir -p /run/notbook /run/notbook/.dirty
 printf '%s\n' "$cur" > "$STATE"
+printf 'brightness\n' > /run/notbook/.dirty/brightness
 for bl in /sys/class/backlight/*; do
   [ -r "$bl/max_brightness" ] || continue
   max=$(cat "$bl/max_brightness" 2>/dev/null)

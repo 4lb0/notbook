@@ -3,7 +3,7 @@ description="Montaje del disco de datos notbook y estado volátil"
 
 depend() {
   need localmount
-  after udev-trigger udev-settle
+  after udev-trigger
   before reader
 }
 
