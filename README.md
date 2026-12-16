@@ -185,7 +185,7 @@ Se pueden sobreescribir `ISO=...` y `DATA=...` para usar otras imágenes. En hea
 
 > La instalación **borra todo** el disco interno elegido.
 
-Si una instalación queda sin libros (p. ej. datos borrados), la app levanta WiFi automáticamente: con redes guardadas intenta conectar y sincronizar, y sin ninguna configurada abre el selector de redes (`W`). Además importa EPUBs desde pendrives USB: al arrancar (`notbook-data-mount` llama a `notbook-import-usb`) y en caliente por regla udev (`99-notbook-usb.rules`); soporta particiones vfat/ext4/etc. y el pendrive live de notbook montando su `rootfs.squashfs` y copiando `/data/books/*.epub`.
+En el **primer arranque tras instalar** (marcador `/data/state/.firstboot`), o si una instalación queda sin libros, la app levanta WiFi automáticamente: con redes guardadas intenta conectar y sincronizar, y sin ninguna configurada abre el selector de redes (`W`). Además importa EPUBs desde pendrives USB: al arrancar (`notbook-data-mount` llama a `notbook-import-usb`) y en caliente por regla udev (`99-notbook-usb.rules`); soporta particiones vfat/ext4/etc. y el pendrive live de notbook montando su `rootfs.squashfs` y copiando `/data/books/*.epub`.
 
 ## Uso y atajos de teclado
 

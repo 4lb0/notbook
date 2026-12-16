@@ -86,7 +86,19 @@ install -m 755 /work/build/evmon "$R/usr/local/bin/notbook-evmon"
 
 say "Precomputando índice y portadas"
 mkdir -p "$R/usr/share/notbook"
-/work/build/seed "$R/data/books" "$R/usr/share/notbook"
+SEED_CACHE=/cache/seed
+SEED_KEY=$(find "$LIVE/books" -maxdepth 1 -type f -name '*.epub' -printf '%f %s %T@\n' | sort | md5sum | cut -d' ' -f1)
+if [ -f "$SEED_CACHE/index.tsv" ] && [ "$(cat "$SEED_CACHE/key" 2>/dev/null)" = "$SEED_KEY" ]; then
+  echo "seed cacheado: reutilizando índice/portadas"
+  cp -a "$SEED_CACHE/index.tsv" "$R/usr/share/notbook/"
+  cp -a "$SEED_CACHE/covers" "$R/usr/share/notbook/"
+else
+  /work/build/seed "$R/data/books" "$R/usr/share/notbook"
+  mkdir -p "$SEED_CACHE"
+  rm -rf "$SEED_CACHE/covers" "$SEED_CACHE/index.tsv"
+  cp -a "$R/usr/share/notbook/covers" "$R/usr/share/notbook/index.tsv" "$SEED_CACHE/"
+  echo "$SEED_KEY" > "$SEED_CACHE/key"
+fi
 
 say "Chequeo de fuentes"
 for f in /usr/share/fonts/inter/InterVariable.ttf \

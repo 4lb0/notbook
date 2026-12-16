@@ -126,6 +126,9 @@ fi
 if [ -d /usr/share/notbook/covers ]; then
   cp -a /usr/share/notbook/covers/*.bmp /mnt/install-data/state/covers/ 2>/dev/null || true
 fi
+# Marcar primer arranque: la app muestra el setup de WiFi (o sincroniza si
+# ya hay una red guardada) aunque el instalador haya copiado los libros.
+: > /mnt/install-data/state/.firstboot
 # Preservar configuración de WiFi/tema si el usuario ya la cargó en el live
 if [ -f /run/notbook/wifi.tsv ]; then
   cp /run/notbook/wifi.tsv /mnt/install-data/state/wifi.tsv || true

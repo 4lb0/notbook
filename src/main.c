@@ -3026,9 +3026,15 @@ int main(int argc, char **argv) {
     }
     request_frame(&app);
     int first_frame = 1;
-    /* Instalación nueva sin libros: levantar WiFi. Si hay redes guardadas
-       intenta conectar/sincronizar sola; si no, abre el selector de redes. */
-    if (app.nbooks == 0) {
+    /* Primer arranque tras instalar, o instalación sin libros: levantar WiFi.
+       Si hay redes guardadas intenta conectar/sincronizar sola; si no, abre
+       el selector de redes. */
+    int first_boot = (access(RUN_DIR "/.firstboot", F_OK) == 0);
+    if (first_boot) {
+        unlink(RUN_DIR "/.firstboot");
+        unlink("/data/state/.firstboot");
+    }
+    if (first_boot || app.nbooks == 0) {
         if (app.nsaved_wifi > 0) trigger_sync(&app);
         else wifi_scan_and_show(&app);
     }
