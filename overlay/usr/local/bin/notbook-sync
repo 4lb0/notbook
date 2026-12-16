@@ -113,17 +113,20 @@ wifi_off() {
     ip link set "$IFACE" down 2>/dev/null || true
     sleep 1
   fi
-  rmmod b43 2>/dev/null || true
-  rmmod b43legacy 2>/dev/null || true
+  # No descargar b43: al descargarlo el LED azul de la HP Mini vuelve a prenderse.
   rfkill block wifi 2>/dev/null || true
-  for led in /sys/class/leds/*; do
-    case "${led##*/}" in
-      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
-        echo none > "$led/trigger" 2>/dev/null || true
-        echo 0 > "$led/brightness" 2>/dev/null || true ;;
-    esac
+  rfkill block all 2>/dev/null || true
+  for i in 1 2 3; do
+    for led in /sys/class/leds/*; do
+      case "${led##*/}" in
+        *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+          echo none > "$led/trigger" 2>/dev/null || true
+          echo 0 > "$led/brightness" 2>/dev/null || true ;;
+      esac
+    done
+    sleep 0.2
   done
-  log "WiFi apagado"
+  log "WiFi apagado (radio bloqueada, LED apagado)"
 }
 
 eth_on() {

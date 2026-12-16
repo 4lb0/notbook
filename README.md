@@ -261,7 +261,7 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 ## WiFi (b43)
 
 - Chip BCM4312 con driver `b43`, **apagado por defecto**: `overlay/etc/modprobe.d/notbook-wifi.conf` blacklistea `b43`/`b43legacy`/`brcmsmac`, `rfkill` bloquea la radio y `notbook-wifi-off` apaga el LED azul al arrancar.
-- El módulo se carga solo al escanear (`W`, vía `notbook-wifi scan`) o al sincronizar (`S`, vía `notbook-sync`), y se descarga (`rmmod`) + bloquea por `rfkill` al terminar.
+- `notbook-wifi-off` carga `b43` al arrancar, bloquea la radio por `rfkill` y apaga el LED azul. El módulo **queda cargado** (con la radio bloqueada): en la HP Mini, descargarlo (`rmmod b43`) hace que el LED azul vuelva a prenderse. La interfaz se considera apagada según `rfkill`.
 - Conexión con `wpa_supplicant` + `udhcpc`.
 - Redes guardadas por la app en `/run/notbook/wifi.tsv` (SSID + PSK, persistido a `/data/state/wifi.tsv`); al sincronizar se prueban automáticamente. `WIFI_SSID`/`WIFI_PSK` en `/etc/notbook/sync.conf` son un fallback opcional.
 - **Firmware**: `firmware/b43` del repo se instala en `/lib/firmware/b43` durante `make iso` (tarball de Choripine). Sin firmware, `b43` no crea la interfaz `wlan*` y `W`/`S` no pueden levantar la radio.
@@ -345,7 +345,7 @@ Proyecto nuevo, armado desde cero para la HP Mini. Reutiliza conocimiento y piez
 ## Pendientes
 
 - A verificar en hardware real con la próxima ISO:
-  - firmware b43 / escaneo WiFi (`W`), apagado del LED azul y auto-conexión en primer arranque,
+  - escaneo WiFi (`W`) y auto-conexión/setup en primer arranque (el firmware b43 ya quedó incluido),
   - importación de EPUBs desde pendrive USB (en boot y en caliente),
   - instalador a HDD (extlinux + partición de datos),
   - iconos/atajos nuevos de la barra lateral y ajustes de buscador/ir a página,

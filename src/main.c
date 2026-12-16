@@ -788,7 +788,24 @@ static void battery_read(App *a) {
 }
 
 static int wifi_is_active(void) {
+    /* Si hay rfkill wlan, manda su estado (radio bloqueada = apagada aunque
+       el módulo b43 siga cargado para controlar el LED). */
     glob_t g;
+    if (glob("/sys/class/rfkill/rfkill*", 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            char path[512], type[32] = "";
+            snprintf(path, sizeof path, "%s/type", g.gl_pathv[i]);
+            read_trimmed(path, type, sizeof type);
+            if (strcasecmp(type, "wlan") != 0) continue;
+            snprintf(path, sizeof path, "%s/soft", g.gl_pathv[i]);
+            int soft = read_int_file(path, 0);
+            snprintf(path, sizeof path, "%s/hard", g.gl_pathv[i]);
+            int hard = read_int_file(path, 0);
+            globfree(&g);
+            return (soft == 0 && hard == 0);
+        }
+        globfree(&g);
+    }
     int active = 0;
     if (glob("/sys/class/net/wlan*", 0, NULL, &g) == 0) {
         active = g.gl_pathc > 0;
