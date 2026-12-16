@@ -108,10 +108,12 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
 
 ### Estado y persistencia
 
-- `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
-- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y periódicamente con AC).
-- Progreso: `progress/<id>.json` con `bookmark` (MuPDF), `page` y `total`.
-- Al arrancar sin estado previo, `notbook-data-mount` copia índice y portadas precomputados desde `/usr/share/notbook`.
+- `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `cache/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
+- `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y cada 120 s con AC, de forma asíncrona e incremental: sólo archivos modificados y `sync -f` sobre `/data`).
+- Progreso: `progress/<id>.json` con `bookmark` (MuPDF), `page`, `total` y firma de layout (`fs`, `lh`, `lv`).
+- Caché de layout: `/usr/share/notbook/cache` (precomputada en build para los libros incluidos) y `/data/state/cache` (libros nuevos/sincronizados); contiene el acelerador EPUB de MuPDF (conteo de páginas por capítulo) y el outline con páginas resueltas. Se lee directo de esas ubicaciones, sin copiarse a tmpfs en el arranque.
+- Al arrancar sin estado previo, `notbook-data-mount` copia el índice precomputado desde `/usr/share/notbook`; las portadas se leen bajo demanda. La importación USB de arranque y el apagado de WiFi corren en segundo plano después de marcar `/run/notbook-ready`.
+- Ver [PERFORMANCE.md](PERFORMANCE.md) para la auditoría de rendimiento, decisiones específicas de HDD, mediciones antes/después y lista de validación en hardware real; [REPORT_EN.md](REPORT_EN.md) contiene el informe completo de cambios en inglés.
 
 ## Requisitos
 
@@ -291,7 +293,7 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 
 ## Energía y estado
 
-- `notbook-flush`: copia `/run/notbook` a `/data/state` y hace `sync`.
+- `notbook-flush`: copia sólo archivos nuevos/modificados de `/run/notbook` a `/data/state` (`cp -au`) y sincroniza `/data` (`sync -f`), serializado con `flock`.
 - `notbook-data-mount start|stop`: monta el disco `notbook-data` (o el legacy `ereader-data`) en `/data`, restaura estado a `/run/notbook`, siembra índice/portadas, importa EPUBs de pendrives USB, apaga WiFi y marca `/run/notbook-ready`; al parar hace flush y desmonta.
 - `notbook-disk`: política del HDD con `hdparm`. Con AC (`auto` → `on`): disco siempre activo (`-B 254 -S 0 -W 1`). Con batería (`off`): APM agresivo y spindown a los 60 s (`-B 1 -S 12`). `wake` despierta el disco antes de escribir.
 - `notbook-power lid|suspend`: despierta disco, flush + sync y suspende (`echo mem > /sys/power/state`). `poweroff`: flush + sync + apagado.
@@ -352,6 +354,7 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 │   ├── run-qemu.sh           # VM HP Mini (visible/headless/captura)
 │   └── qemu-type.py          # helper para tipear en el monitor de QEMU
 ├── sync/rsyncd.conf          # daemon rsync del host (módulo ebooks)
+├── PERFORMANCE.md            # auditoría de rendimiento, benchmarks y validación HDD
 ├── design/
 │   ├── theme-picker.html     # selector de 10 temas y 3 tipografías (exploración)
 │   ├── font-tournament.html  # torneo temporal de fuentes
@@ -366,6 +369,7 @@ Proyecto nuevo, armado desde cero para la HP Mini. Reutiliza conocimiento y piez
 
 ## Pendientes
 
+- Ver la lista detallada de validación de rendimiento y HDD en [PERFORMANCE.md](PERFORMANCE.md).
 - A verificar en hardware real con la próxima ISO:
   - escaneo WiFi (`W`) y auto-conexión/setup en primer arranque (el firmware b43 ya quedó incluido),
   - importación de EPUBs desde pendrive USB (en boot y en caliente),

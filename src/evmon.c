@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -117,18 +118,49 @@ static void handle_event(Dev *d, const struct input_event *ev) {
 int main(void) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
-    int last_rescan = -10;
+    /* Los scripts hijos se reapean solos: evita despertar el loop. */
+    signal(SIGCHLD, SIG_IGN);
+    int inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int ifd = -1;
+    if (inotify_fd >= 0) {
+        ifd = inotify_add_watch(inotify_fd, "/dev/input",
+                                IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_ATTRIB);
+        if (ifd < 0) {
+            close(inotify_fd);
+            inotify_fd = -1;
+        }
+    }
     rescan();
     while (!quit) {
-        struct pollfd pfds[MAX_DEVS];
+        struct pollfd pfds[MAX_DEVS + 1];
+        int nfds = 0;
         for (int i = 0; i < ndevs; i++) {
-            pfds[i].fd = devs[i].fd;
-            pfds[i].events = POLLIN;
-            pfds[i].revents = 0;
+            pfds[nfds].fd = devs[i].fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
         }
-        int r = poll(pfds, (nfds_t)ndevs, 2000);
+        int inotify_idx = -1;
+        if (inotify_fd >= 0) {
+            inotify_idx = nfds;
+            pfds[nfds].fd = inotify_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        /* Sin timeout: el proceso duerme hasta una tecla o un cambio de
+           dispositivos en /dev/input (cero polling en reposo). */
+        int timeout = (inotify_fd >= 0) ? -1 : 5000;
+        int r = poll(pfds, (nfds_t)nfds, timeout);
         if (r > 0) {
-            for (int i = 0; i < ndevs; i++) {
+            int need_rescan = 0;
+            if (inotify_idx >= 0 && (pfds[inotify_idx].revents & POLLIN)) {
+                char buf[4096] __attribute__((aligned(4)));
+                while (read(inotify_fd, buf, sizeof buf) > 0) {}
+                need_rescan = 1;
+            }
+            int dev_nfds = inotify_idx >= 0 ? inotify_idx : nfds;
+            for (int i = 0; i < dev_nfds && i < ndevs; i++) {
                 if (!(pfds[i].revents & POLLIN)) continue;
                 struct input_event evs[32];
                 ssize_t n = read(devs[i].fd, evs, sizeof evs);
@@ -136,11 +168,9 @@ int main(void) {
                 int count = (int)(n / (ssize_t)sizeof(struct input_event));
                 for (int j = 0; j < count; j++) handle_event(&devs[i], &evs[j]);
             }
-        }
-        last_rescan++;
-        if (last_rescan >= 2) {
-            last_rescan = 0;
-            /* solo reescanear si cambió la cantidad de nodos */
+            if (need_rescan) rescan();
+        } else if (inotify_fd < 0 && r == 0) {
+            /* Fallback si inotify no está disponible. */
             int count = 0;
             for (int n = 0; n < 64; n++) {
                 char path[64];
@@ -149,8 +179,8 @@ int main(void) {
             }
             if (count != ndevs) rescan();
         }
-        while (waitpid(-1, NULL, WNOHANG) > 0) {}
     }
+    if (inotify_fd >= 0) close(inotify_fd);
     for (int i = 0; i < ndevs; i++)
         if (devs[i].fd >= 0) close(devs[i].fd);
     return 0;

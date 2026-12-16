@@ -7,6 +7,7 @@
  */
 #include <ctype.h>
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,66 @@
 
 #define COVER_W 100
 #define COVER_H 150
+#define LAYOUT_VERSION 1
+#define CONTENT_W 700
+#define CONTENT_H 528
+#define FONT_SIZE 18
+#define LINE_HEIGHT 175
+#define MAX_OUTLINE 400
+
+static const char *g_font_root = "";
+
+static const char *serif_rel(int bold, int italic) {
+    if (bold && italic) return "/usr/share/fonts/merriweather/Merriweather-BoldItalic.otf";
+    if (bold) return "/usr/share/fonts/merriweather/Merriweather-Bold.otf";
+    if (italic) return "/usr/share/fonts/merriweather/Merriweather-Italic.otf";
+    return "/usr/share/fonts/merriweather/Merriweather-Regular.otf";
+}
+static const char *sans_rel(int bold, int italic) {
+    if (bold && italic) return "/usr/share/fonts/dejavu/DejaVuSans-BoldOblique.ttf";
+    if (bold) return "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf";
+    if (italic) return "/usr/share/fonts/dejavu/DejaVuSans-Oblique.ttf";
+    return "/usr/share/fonts/dejavu/DejaVuSans.ttf";
+}
+static const char *mono_rel(int bold, int italic) {
+    if (bold && italic) return "/usr/share/fonts/dejavu/DejaVuSansMono-BoldOblique.ttf";
+    if (bold) return "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf";
+    if (italic) return "/usr/share/fonts/dejavu/DejaVuSansMono-Oblique.ttf";
+    return "/usr/share/fonts/dejavu/DejaVuSansMono.ttf";
+}
+static int root_access(const char *rel) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s%s", g_font_root, rel);
+    return access(path, R_OK) == 0;
+}
+static fz_font *seed_load_system_font(fz_context *ctx, const char *name, int bold, int italic, int needs_exact) {
+    (void)needs_exact;
+    char low[128];
+    size_t i;
+    for (i = 0; name && name[i] && i + 1 < sizeof low; i++)
+        low[i] = (char)tolower((unsigned char)name[i]);
+    low[i] = 0;
+    const char *rel;
+    if (strstr(low, "mono") || strstr(low, "courier") || strstr(low, "consol"))
+        rel = mono_rel(bold, italic);
+    else if (strstr(low, "sans") || strstr(low, "arial") || strstr(low, "helv") ||
+             strstr(low, "verdana") || strstr(low, "inter"))
+        rel = sans_rel(bold, italic);
+    else
+        rel = serif_rel(bold, italic);
+    if (!root_access(rel)) return NULL;
+    char path[1400];
+    snprintf(path, sizeof path, "%s%s", g_font_root, rel);
+    return fz_new_font_from_file(ctx, name ? name : "font", path, 0, 0);
+}
+static fz_font *seed_load_fallback_font(fz_context *ctx, int script, int language, int serif, int bold, int italic) {
+    (void)script; (void)language;
+    const char *rel = serif ? serif_rel(bold, italic) : sans_rel(bold, italic);
+    if (!root_access(rel)) return NULL;
+    char path[1400];
+    snprintf(path, sizeof path, "%s%s", g_font_root, rel);
+    return fz_new_font_from_file(ctx, "fallback", path, 0, 0);
+}
 
 static void collapse_spaces(char *s) {
     char *r = s, *w = s;
@@ -87,6 +148,112 @@ static void write_bmp(const char *path, fz_pixmap *pix) {
     }
     free(line);
     fclose(f);
+}
+
+/* Genera la caché de layout para los ajustes por defecto (tema Sepia,
+   fuente 18 px, interlineado 1.75): acelerador EPUB de MuPDF (conteo de
+   páginas por capítulo) y outline con páginas resueltas. Así el primer
+   arranque no tiene que reflowear el libro completo. */
+typedef struct {
+    char title[200];
+    int page;
+    int depth;
+} SeedOutline;
+
+static void flatten_seed_outline(fz_context *ctx, fz_document *doc, fz_outline *o,
+                                 SeedOutline *out, int *count, int depth) {
+    for (; o && *count < MAX_OUTLINE; o = o->next) {
+        if (o->title && o->title[0]) {
+            SeedOutline *it = &out[(*count)++];
+            snprintf(it->title, sizeof it->title, "%s", o->title);
+            collapse_spaces(it->title);
+            int pg = -1;
+            fz_try(ctx) {
+                if (o->uri && o->uri[0]) {
+                    float x = 0, y = 0;
+                    fz_location loc = fz_resolve_link(ctx, doc, o->uri, &x, &y);
+                    pg = fz_page_number_from_location(ctx, doc, loc);
+                }
+                if (pg < 0 && o->page.chapter >= 0)
+                    pg = fz_page_number_from_location(ctx, doc, o->page);
+            } fz_catch(ctx) {
+                if (pg < 0) pg = 0;
+            }
+            if (pg < 0) pg = 0;
+            it->page = pg;
+            it->depth = depth;
+        }
+        if (o->down) flatten_seed_outline(ctx, doc, o->down, out, count, depth + 1);
+    }
+}
+
+static void generate_layout_cache(fz_context *ctx, const char *epub, const char *outdir,
+                                  const char *id) {
+    char cache_dir[1200], accel_name[160], accel_path[1400];
+    char outline_name[160], outline_path[1400];
+    char accel_sig[32], outline_sig[32];
+    snprintf(accel_sig, sizeof accel_sig, "%d-%d-t0-v%d", FONT_SIZE, LINE_HEIGHT, LAYOUT_VERSION);
+    snprintf(outline_sig, sizeof outline_sig, "%d-%d-v%d", FONT_SIZE, LINE_HEIGHT, LAYOUT_VERSION);
+    snprintf(cache_dir, sizeof cache_dir, "%s/cache", outdir);
+    snprintf(accel_name, sizeof accel_name, "%s.%s.accel", id, accel_sig);
+    snprintf(outline_name, sizeof outline_name, "%s.%s.outline", id, outline_sig);
+    snprintf(accel_path, sizeof accel_path, "%s/%s", cache_dir, accel_name);
+    snprintf(outline_path, sizeof outline_path, "%s/%s", cache_dir, outline_name);
+    if (access(accel_path, R_OK) == 0 && access(outline_path, R_OK) == 0) return;
+
+    fz_document *doc = NULL;
+    fz_outline *outline = NULL;
+    fz_var(doc);
+    fz_var(outline);
+    fz_try(ctx) {
+        doc = fz_open_document(ctx, epub);
+        char css[512];
+        snprintf(css, sizeof css,
+                 "* { font-family: Merriweather !important; color: #%02x%02x%02x !important; "
+                 "background-color: transparent !important; } "
+                 "body { background-color: #%02x%02x%02x !important; line-height: %.2f !important; }",
+                 0x3a, 0x2a, 0x1a, 0xef, 0xe0, 0xc6, (double)LINE_HEIGHT / 100.0);
+        fz_style_document(ctx, doc, 1, css);
+        fz_layout_document(ctx, doc, CONTENT_W, CONTENT_H, (float)FONT_SIZE);
+        int total = fz_count_pages(ctx, doc);
+        if (total <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
+        SeedOutline *items = calloc(MAX_OUTLINE, sizeof(SeedOutline));
+        int nitems = 0;
+        fz_try(ctx) {
+            outline = fz_load_outline(ctx, doc);
+        } fz_catch(ctx) {
+            outline = NULL;
+        }
+        if (outline && items) {
+            flatten_seed_outline(ctx, doc, outline, items, &nitems, 0);
+        }
+        if (outline) { fz_drop_outline(ctx, outline); outline = NULL; }
+        if (items) {
+            FILE *f = fopen(outline_path, "wb");
+            if (f) {
+                fprintf(f, "%s\n", outline_sig);
+                for (int i = 0; i < nitems; i++)
+                    fprintf(f, "%d\t%d\t%s\n", items[i].page, items[i].depth, items[i].title);
+                fclose(f);
+            }
+            free(items);
+        }
+        if (fz_document_supports_accelerator(ctx, doc)) {
+            char tmp[1420];
+            snprintf(tmp, sizeof tmp, "%s.tmp", accel_path);
+            fz_try(ctx) {
+                fz_save_accelerator(ctx, doc, tmp);
+                if (rename(tmp, accel_path) != 0) unlink(tmp);
+            } fz_catch(ctx) {
+                unlink(tmp);
+            }
+        }
+    } fz_always(ctx) {
+        if (outline) fz_drop_outline(ctx, outline);
+        if (doc) fz_drop_document(ctx, doc);
+    } fz_catch(ctx) {
+        fprintf(stderr, "seed: layout %s: %s\n", epub, fz_caught_message(ctx));
+    }
 }
 
 static void render_cover(fz_context *ctx, const char *epub, const char *out) {
@@ -163,23 +330,27 @@ static void quiet_cb(void *user, const char *msg) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "uso: %s <books-dir> <out-dir>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "uso: %s <books-dir> <out-dir> [font-root]\n", argv[0]);
         return 1;
     }
     const char *books = argv[1];
     const char *outdir = argv[2];
-    char covdir[1024], idxpath[1024];
+    if (argc == 4) g_font_root = argv[3];
+    char covdir[1024], cachedir[1024], idxpath[1024];
     snprintf(covdir, sizeof covdir, "%s/covers", outdir);
+    snprintf(cachedir, sizeof cachedir, "%s/cache", outdir);
     snprintf(idxpath, sizeof idxpath, "%s/index.tsv", outdir);
     mkdir(outdir, 0755);
     mkdir(covdir, 0755);
+    mkdir(cachedir, 0755);
 
-    fz_context *ctx = fz_new_context(NULL, NULL, FZ_STORE_UNLIMITED);
+    fz_context *ctx = fz_new_context(NULL, NULL, 128 << 20);
     if (!ctx) return 1;
     fz_set_warning_callback(ctx, quiet_cb, NULL);
     fz_set_error_callback(ctx, quiet_cb, NULL);
     fz_register_document_handlers(ctx);
+    fz_install_load_system_font_funcs(ctx, seed_load_system_font, NULL, seed_load_fallback_font);
 
     FILE *idx = fopen(idxpath, "wb");
     if (!idx) { perror(idxpath); return 1; }
@@ -209,6 +380,7 @@ int main(int argc, char **argv) {
         snprintf(covpath, sizeof covpath, "%s/%s.bmp", covdir, id);
         if (access(covpath, R_OK) != 0)
             render_cover(ctx, path, covpath);
+        generate_layout_cache(ctx, path, outdir, id);
         fprintf(idx, "%s\t%lld\t%lld\t/data/books/%s\t%s\t%s\n",
                 id, (long long)st.st_size, (long long)st.st_mtime, de->d_name, title, author);
         count++;

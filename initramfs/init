@@ -23,9 +23,14 @@ for x in $(cat /proc/cmdline); do
   case "$x" in live_media=*) WANT_MEDIA=${x#live_media=} ;; esac
 done
 
-find /sys -name modalias -type f -print0 2>/dev/null | xargs -0 sort -u 2>/dev/null | xargs modprobe -a 2>/dev/null
-for m in loop squashfs overlay isofs sr_mod sd_mod usb_storage uas ahci ata_piix ata_generic \
-         nvme virtio_blk virtio_pci virtio_scsi vfat nls_cp437 nls_iso8859_1 ext4; do
+# Sólo los controladores necesarios para encontrar el medio de arranque.
+# Evita escanear todo /sys por modalias y cargar módulos innecesarios
+# (GPU, red, sonido, etc.) en cada arranque.
+for m in loop squashfs overlay isofs sr_mod cdrom sd_mod scsi_mod libata \
+         ahci ata_piix ata_generic usbcore ehci_hcd ehci_pci ohci_hcd \
+         uhci_hcd xhci_hcd xhci_pci usb_storage uas \
+         nvme virtio_blk virtio_pci virtio_scsi mmc_core mmc_block sdhci sdhci_pci \
+         vfat nls_cp437 nls_iso8859_1 ext4; do
   modprobe -q "$m" 2>/dev/null
 done
 

@@ -9,9 +9,20 @@ fi
 BOOKS=/data/books
 MP=/run/notbook/usb
 SQ=/run/notbook/sq
-COUNT=0
+IMPORTED=/run/notbook/.usb-imported
+
+# Sin dispositivos removibles no hay nada que importar: no cargar módulos,
+# no tocar /data y no hacer sync (evita despertar/escribir el HDD al arrancar).
+has_removable=0
+for sys in /sys/block/sd* /sys/block/vd*; do
+  [ -d "$sys" ] || continue
+  [ "$(cat "$sys/removable" 2>/dev/null)" = "1" ] && { has_removable=1; break; }
+done
+[ "$has_removable" = 1 ] || exit 0
 
 [ -d "$BOOKS" ] || mkdir -p "$BOOKS"
+mkdir -p /run/notbook
+rm -f "$IMPORTED"
 modprobe -q loop 2>/dev/null || true
 modprobe -q iso9660 2>/dev/null || true
 modprobe -q vfat 2>/dev/null || true
@@ -24,7 +35,7 @@ copy_tree() {
     base=${f##*/}
     if [ ! -e "$BOOKS/$base" ]; then
       if cp -a "$f" "$BOOKS/$base" 2>/dev/null; then
-        echo "importado: $base"
+        echo "importado: $base" >> "$IMPORTED"
       fi
     fi
   done
@@ -54,7 +65,9 @@ for sys in /sys/block/sd* /sys/block/vd*; do
   done
 done
 
-sync
-mkdir -p /run/notbook
-touch /run/notbook/usb-imported
+if [ -s "$IMPORTED" ]; then
+  sync -f /data/books 2>/dev/null || sync
+  touch /run/notbook/usb-imported
+fi
+rm -f "$IMPORTED"
 exit 0

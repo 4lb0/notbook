@@ -6,7 +6,14 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 if ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
   exit 0
 fi
+# Serializar con otros flush (periódico, tapa, apagado).
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/notbook-flush.lock
+  flock 9
+fi
 mkdir -p /data/state
-cp -a /run/notbook/. /data/state/ || exit 1
-sync
+# Sólo copiar archivos nuevos o modificados (portadas/índice sin cambios no
+# se reescriben en el HDD) y sincronizar únicamente el sistema de /data.
+cp -au /run/notbook/. /data/state/ || exit 1
+sync -f /data/state 2>/dev/null || sync
 exit 0

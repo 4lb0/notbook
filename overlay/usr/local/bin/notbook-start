@@ -21,8 +21,8 @@ if grep -q 'notbook.install=1' /proc/cmdline 2>/dev/null; then
 fi
 
 i=0
-while [ ! -e /run/notbook-ready ] && [ "$i" -lt 120 ]; do
-  sleep 0.5
+while [ ! -e /run/notbook-ready ] && [ "$i" -lt 600 ]; do
+  sleep 0.1
   i=$((i + 1))
 done
 

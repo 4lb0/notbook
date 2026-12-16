@@ -6,17 +6,15 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "${1:-}" in
   lid|suspend)
-    # tocar el disco despierta el HDD antes del flush
-    touch /data 2>/dev/null || true
-    /usr/local/bin/notbook-flush || true
-    sync
+    # El flush escribe sólo cambios y sincroniza /data (despierta el HDD
+    # si hace falta); no se toca /data si no hay nada nuevo que guardar.
+    if ! /usr/local/bin/notbook-flush; then sync; fi
     if [ -w /sys/power/state ]; then
       echo mem > /sys/power/state 2>/dev/null || true
     fi
     ;;
   poweroff)
-    /usr/local/bin/notbook-flush || true
-    sync
+    if ! /usr/local/bin/notbook-flush; then sync; fi
     poweroff 2>/dev/null || /sbin/poweroff
     ;;
   *) echo "uso: $0 lid|suspend|poweroff" >&2; exit 1 ;;

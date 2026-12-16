@@ -15,33 +15,40 @@ find_dev() {
 }
 
 start() {
-  mkdir -p /run/notbook/progress /run/notbook/covers /data
-  chmod 755 /run/notbook /run/notbook/progress /run/notbook/covers
+  mkdir -p /run/notbook/progress /run/notbook/covers /run/notbook/cache /data
+  chmod 755 /run/notbook /run/notbook/progress /run/notbook/covers /run/notbook/cache
   dev=$(find_dev)
   if [ -n "$dev" ] && ! grep -q ' /data ' /proc/mounts; then
-    mount -t ext4 -o noatime,commit=60 "$dev" /data || echo "notbook-data: fallo mount $dev" >&2
+    # commit=60 agrupa metadatos; init_itable=0 evita la inicialización de
+    # tablas de inodos en segundo plano (I/O aleatorio en el HDD).
+    mount -t ext4 -o noatime,commit=60,init_itable=0 "$dev" /data || echo "notbook-data: fallo mount $dev" >&2
   fi
   if grep -q ' /data ' /proc/mounts; then
     mkdir -p /data/books /data/state
-    cp -a /data/state/. /run/notbook/ 2>/dev/null
+    # Restaurar sólo estado pequeño a tmpfs. covers/ y cache/ se leen directo
+    # de /data/state o /usr/share/notbook cuando hacen falta: evita decenas
+    # de lecturas aleatorias de portadas/caché en cada arranque.
+    for f in /data/state/* /data/state/.[!.]*; do
+      [ -f "$f" ] || continue
+      cp -a "$f" /run/notbook/ 2>/dev/null || true
+    done
+    if [ -d /data/state/progress ]; then
+      cp -a /data/state/progress/. /run/notbook/progress/ 2>/dev/null || true
+    fi
   fi
-  # Semilla de índice/portadas precomputadas en el live (evita hashear y
-  # renderizar portadas en cada arranque si no hay estado persistente).
+  # Semilla de índice precomputado en el live (evita hashear libros en el
+  # primer arranque si no hay estado persistente).
   if [ ! -e /run/notbook/index.tsv ] && [ -f /usr/share/notbook/index.tsv ]; then
     cp /usr/share/notbook/index.tsv /run/notbook/index.tsv
   fi
-  if [ -d /usr/share/notbook/covers ]; then
-    for f in /usr/share/notbook/covers/*.bmp; do
-      [ -e "$f" ] || continue
-      b=${f##*/}
-      [ -e "/run/notbook/covers/$b" ] || cp "$f" "/run/notbook/covers/$b"
-    done
-  fi
-  # Importar EPUBs de pendrives USB si hay alguno conectado
-  NOTBOOK_IMPORT_BOOT=1 /usr/local/bin/notbook-import-usb >/dev/null 2>&1 || true
-  # WiFi y Bluetooth apagados por defecto (se prenden solo durante sync)
-  /usr/local/bin/notbook-wifi-off 2>/dev/null || true
+  # Lista para la app lo antes posible; las tareas opcionales siguen después.
   touch /run/notbook-ready
+  # Importar EPUBs de pendrives USB en segundo plano (la app reindexa al
+  # detectar usb-imported). Sin pendrive el script sale sin tocar el HDD.
+  ( export NOTBOOK_IMPORT_BOOT=1; exec /usr/local/bin/notbook-import-usb ) </dev/null >/dev/null 2>&1 &
+  # WiFi y Bluetooth apagados por defecto (se prenden solo durante sync).
+  # Con nice bajo para no competir con el primer frame de la biblioteca.
+  ( exec nice -n 19 /usr/local/bin/notbook-wifi-off ) </dev/null >/dev/null 2>&1 &
 }
 
 stop() {

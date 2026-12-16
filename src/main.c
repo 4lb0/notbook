@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <glob.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -50,6 +51,12 @@
 #define RUN_DIR "/run/notbook"
 #define PROGRESS_DIR RUN_DIR "/progress"
 #define COVERS_DIR RUN_DIR "/covers"
+#define COVERS_SHARE_DIR "/usr/share/notbook/covers"
+#define COVERS_DATA_DIR "/data/state/covers"
+#define CACHE_DIR RUN_DIR "/cache"
+#define CACHE_SHARE_DIR "/usr/share/notbook/cache"
+#define CACHE_DATA_DIR "/data/state/cache"
+#define LAYOUT_VERSION 1
 #define INDEX_FILE RUN_DIR "/index.tsv"
 #define SETTINGS_FILE RUN_DIR "/settings.json"
 #define LAST_FILE RUN_DIR "/last"
@@ -68,8 +75,9 @@
 #define MAX_SCAN_WIFI 8
 
 
-#define FLUSH_INTERVAL_MS 30000
+#define FLUSH_INTERVAL_MS 120000
 #define BATTERY_POLL_MS 15000
+#define USB_POLL_MS 5000
 #define LOW_BATTERY_PCT 10
 #define OSD_MS 1600
 
@@ -110,6 +118,8 @@ typedef struct {
     int total;
     int has_progress;
     long long read_at;
+    long long fsize, fmtime;
+    int layout_fs, layout_lh, layout_ver;
     SDL_Texture *cover;
     int cover_tried;
 } Book;
@@ -161,6 +171,7 @@ typedef struct {
     int mode;
     int cur_book;
     fz_document *doc;
+    int doc_fs, doc_lh; /* layout real del documento abierto */
     int page, total;
     SDL_Texture *page_tex;
     int page_tex_w, page_tex_h;
@@ -178,6 +189,7 @@ typedef struct {
     int dirty;
     int ac_state;
     int suspending;
+    pid_t flush_pid;
     Uint32 last_flush_ms;
     Uint32 next_power_ms;
     int need_redraw;
@@ -198,9 +210,31 @@ typedef struct {
     int noutline;
     int outline_sel;
 
-    /* Pre-render de la página siguiente para cambios de página instantáneos */
+    /* Pre-render de páginas vecinas para cambios de página instantáneos */
     SDL_Texture *next_tex;
     int next_tex_w, next_tex_h, next_page;
+    SDL_Texture *prev_tex;
+    int prev_tex_w, prev_tex_h, prev_page;
+    SDL_Texture *spare_tex;
+    int spare_tex_w, spare_tex_h;
+    fz_pixmap *page_pix; /* pixmap reutilizable (mismo tamaño que la página) */
+    int page_dir;        /* última dirección de avance: +1 adelante, -1 atrás */
+
+    /* Caché de la barra lateral (se redibuja sólo cuando cambia su estado) */
+    SDL_Texture *sidebar_tex;
+    int sidebar_w, sidebar_h;
+    int sidebar_valid;
+    int sb_mode, sb_theme, sb_present, sb_pct, sb_charging, sb_ac, sb_wifi;
+    char sb_ip[32];
+
+    /* Caché en memoria de documentos abiertos recientemente (cambio de libro) */
+    struct {
+        fz_document *doc;
+        char id[65];
+        int font_size, line_height, theme;
+        unsigned stamp;
+    } doc_cache[2];
+    unsigned doc_cache_clock;
 
     /* Modo snapshot para preview rápido en Docker (--shot) */
     int snapshot;
@@ -284,9 +318,13 @@ static int write_atomic(const char *path, const char *data, size_t len) {
     FILE *f = fopen(tmp, "wb");
     if (!f) return -1;
     int ok = (fwrite(data, 1, len, f) == len);
-    fflush(f);
-    fsync(fileno(f));
-    fclose(f);
+    /* /run/notbook es tmpfs: fsync no aporta durabilidad y sólo agrega
+       syscalls en cada cambio de página. Sí se sincroniza fuera de /run. */
+    if (strncmp(path, RUN_DIR "/", strlen(RUN_DIR) + 1) != 0) {
+        fflush(f);
+        fsync(fileno(f));
+    }
+    if (fclose(f) != 0) ok = 0;
     if (!ok) { unlink(tmp); return -1; }
     if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
     return 0;
@@ -308,6 +346,30 @@ static void read_trimmed(const char *path, char *out, size_t sz) {
 static int ends_epub(const char *name) {
     size_t n = strlen(name);
     return n > 5 && strcasecmp(name + n - 5, ".epub") == 0;
+}
+
+/* Busca un archivo de caché en /run/notbook/cache, /data/state/cache o
+   /usr/share/notbook/cache. Devuelve 0 y la ruta encontrada si existe. */
+static int find_cache_file(const char *name, char *out, size_t sz) {
+    static const char *dirs[] = { CACHE_DIR, CACHE_DATA_DIR, CACHE_SHARE_DIR };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        snprintf(out, sz, "%s/%s", dirs[i], name);
+        if (access(out, R_OK) == 0) return 0;
+    }
+    out[0] = 0;
+    return -1;
+}
+
+static void layout_sig(App *a, char *out, size_t sz) {
+    snprintf(out, sz, "%d-%d-v%d", a->font_size, a->line_height, LAYOUT_VERSION);
+}
+
+static void accel_sig(App *a, char *out, size_t sz) {
+    snprintf(out, sz, "%d-%d-t%d-v%d", a->font_size, a->line_height, a->theme, LAYOUT_VERSION);
+}
+
+static void cache_file_name(const char *id, const char *sig, const char *ext, char *out, size_t sz) {
+    snprintf(out, sz, "%s.%s.%s", id, sig, ext);
 }
 
 static void collapse_spaces(char *s) {
@@ -507,17 +569,23 @@ static void fill_round_rect(SDL_Renderer *r, int x, int y, int w, int h, int rad
     if (rad * 2 > w) rad = w / 2;
     if (rad * 2 > h) rad = h / 2;
     set_color(r, c, alpha);
-    for (int dy = 0; dy < h; dy++) {
-        int inset = 0;
-        if (dy < rad) {
-            int d = rad - dy;
-            inset = rad - (int)floor(sqrt((double)(rad * rad - d * d)));
-        } else if (dy >= h - rad) {
-            int d = dy - (h - rad);
-            inset = rad - (int)floor(sqrt((double)(rad * rad - d * d)));
-        }
-        SDL_Rect rr = {x + inset, y + dy, w - 2 * inset, 1};
+    if (rad <= 0) {
+        SDL_Rect rr = {x, y, w, h};
         SDL_RenderFillRect(r, &rr);
+        return;
+    }
+    for (int dy = 0; dy < rad; dy++) {
+        int d = rad - dy;
+        int inset = rad - (int)floor(sqrt((double)(rad * rad - d * d)));
+        SDL_Rect top = {x + inset, y + dy, w - 2 * inset, 1};
+        SDL_Rect bot = {x + inset, y + h - 1 - dy, w - 2 * inset, 1};
+        SDL_RenderFillRect(r, &top);
+        SDL_RenderFillRect(r, &bot);
+    }
+    int mid_h = h - 2 * rad;
+    if (mid_h > 0) {
+        SDL_Rect mid = {x, y + rad, w, mid_h};
+        SDL_RenderFillRect(r, &mid);
     }
 }
 
@@ -542,10 +610,59 @@ static void draw_outline_round(SDL_Renderer *r, int x, int y, int w, int h, int 
     }
 }
 
+/* Caché de anchos de texto: evita TTF_SizeUTF8 (shaping) en cada frame. */
+#define WCACHE_SLOTS 512
+#define WCACHE_RESET_AT 420
+typedef struct {
+    int used;
+    unsigned hash;
+    TTF_Font *font;
+    char *text;
+    int w;
+} WidthCacheEnt;
+static WidthCacheEnt g_wcache[WCACHE_SLOTS];
+static int g_wcache_used = 0;
+
+static void width_cache_clear(void) {
+    for (int i = 0; i < WCACHE_SLOTS; i++) {
+        if (!g_wcache[i].used) continue;
+        free(g_wcache[i].text);
+        memset(&g_wcache[i], 0, sizeof g_wcache[i]);
+    }
+    g_wcache_used = 0;
+}
+
 static int text_width(TTF_Font *f, const char *s) {
     int w = 0, h = 0;
     if (!s || !*s) return 0;
+    unsigned hash = 2166136261u;
+    unsigned fbits = (unsigned)(uintptr_t)f;
+    hash = (hash ^ fbits) * 16777619u;
+    hash = (hash ^ (fbits >> 8)) * 16777619u;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) { hash ^= *p++; hash *= 16777619u; }
+    unsigned slot = hash & (WCACHE_SLOTS - 1);
+    unsigned start = slot;
+    while (g_wcache[slot].used) {
+        WidthCacheEnt *e = &g_wcache[slot];
+        if (e->hash == hash && e->font == f && strcmp(e->text, s) == 0)
+            return e->w;
+        slot = (slot + 1) & (WCACHE_SLOTS - 1);
+        if (slot == start) break;
+    }
     TTF_SizeUTF8(f, s, &w, &h);
+    if (g_wcache_used >= WCACHE_RESET_AT) {
+        width_cache_clear();
+        slot = hash & (WCACHE_SLOTS - 1);
+    }
+    while (g_wcache[slot].used) slot = (slot + 1) & (WCACHE_SLOTS - 1);
+    WidthCacheEnt *e = &g_wcache[slot];
+    e->used = 1;
+    e->hash = hash;
+    e->font = f;
+    e->text = strdup(s);
+    e->w = w;
+    g_wcache_used++;
     return w;
 }
 
@@ -583,6 +700,7 @@ typedef struct {
 } TextCacheEnt;
 static TextCacheEnt g_tcache[TCACHE_SLOTS];
 static int g_tcache_used = 0;
+static void width_cache_clear(void);
 
 static void text_cache_clear(void) {
     for (int i = 0; i < TCACHE_SLOTS; i++) {
@@ -592,6 +710,7 @@ static void text_cache_clear(void) {
         memset(&g_tcache[i], 0, sizeof g_tcache[i]);
     }
     g_tcache_used = 0;
+    width_cache_clear();
 }
 
 static SDL_Texture *text_cache_get(App *a, TTF_Font *font, const char *s, SDL_Color c,
@@ -861,7 +980,29 @@ static void refresh_net_ip(App *a) {
     }
 }
 
+static pid_t spawn_async(const char *path, const char *arg) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > 2) close(fd);
+        }
+        if (arg) execl(path, path, arg, (char *)NULL);
+        else execl(path, path, (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
 static void update_power_state(App *a, int force) {
+    int old_present = a->battery_present, old_pct = a->battery_pct;
+    int old_charging = a->battery_charging, old_wifi = a->wifi_up;
+    int old_ac = a->ac_state;
+    char old_ip[32];
+    snprintf(old_ip, sizeof old_ip, "%s", a->net_ip);
     int mains = ac_is_online();
     battery_read(a);
     refresh_net_ip(a);
@@ -869,14 +1010,17 @@ static void update_power_state(App *a, int force) {
     int wifi = wifi_is_active();
     if (force || plugged != a->ac_state) {
         a->ac_state = plugged;
-        char cmd[160];
-        snprintf(cmd, sizeof cmd, DISK_BIN " %s >/dev/null 2>&1", plugged ? "on" : "off");
-        if (system(cmd) != -1) { /* hdparm puede no existir en QEMU */ }
+        /* hdparm puede tardar en un HDD: no bloquear la UI. */
+        if (spawn_async(DISK_BIN, plugged ? "on" : "off") < 0)
+            logmsg("aviso: no pude aplicar política de disco");
         logmsg("alimentación: %s", plugged ? "AC (disco siempre activo)" : "batería");
     }
     if (force || wifi != a->wifi_up)
         a->wifi_up = wifi;
-    a->need_redraw = 1;
+    int changed = (old_present != a->battery_present) || (old_pct != a->battery_pct) ||
+                  (old_charging != a->battery_charging) || (old_wifi != a->wifi_up) ||
+                  (old_ac != a->ac_state) || strcmp(old_ip, a->net_ip) != 0;
+    if (force || changed) a->need_redraw = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -954,6 +1098,10 @@ static void load_progress(Book *b) {
         struct stat st;
         if (stat(path, &st) == 0) b->read_at = (long long)st.st_mtime;
     }
+    long long v = 0;
+    if (parse_json_long(buf, "fs", &v) == 0) b->layout_fs = (int)v;
+    if (parse_json_long(buf, "lh", &v) == 0) b->layout_lh = (int)v;
+    if (parse_json_long(buf, "lv", &v) == 0) b->layout_ver = (int)v;
     if (b->page < 0) b->page = 0;
     if (b->total < 0) b->total = 0;
     b->has_progress = ok;
@@ -993,16 +1141,48 @@ static void load_settings(App *a) {
     if (nl) *nl = 0;
 }
 
+static void reap_children(App *a) {
+    int st;
+    pid_t p;
+    while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
+        if (p == a->flush_pid) a->flush_pid = -1;
+    }
+}
+
+static void wait_flush_child(App *a) {
+    if (a->flush_pid > 0) {
+        int st;
+        while (waitpid(a->flush_pid, &st, 0) < 0 && errno == EINTR) {}
+        a->flush_pid = -1;
+    }
+}
+
 static void flush_now(App *a) {
+    wait_flush_child(a);
     int st = system(FLUSH_BIN " >/dev/null 2>&1");
     if (st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0) a->dirty = 0;
     else logmsg("aviso: flush falló (status=%d)", st);
     a->last_flush_ms = SDL_GetTicks();
 }
 
+/* Volcado periódico en segundo plano: no congela la lectura mientras el
+   HDD escribe. El script usa flock para no pisarse con otro flush. */
+static void flush_async(App *a) {
+    if (a->flush_pid > 0) return;
+    pid_t pid = spawn_async(FLUSH_BIN, NULL);
+    if (pid > 0) {
+        a->flush_pid = pid;
+        a->dirty = 0;
+        a->last_flush_ms = SDL_GetTicks();
+    } else {
+        logmsg("aviso: no pude lanzar flush en segundo plano");
+    }
+}
+
 static void save_progress(App *a) {
     if (!a->doc || a->cur_book < 0 || a->cur_book >= a->nbooks) return;
     Book *b = &a->books[a->cur_book];
+    if (a->doc_fs <= 0) { a->doc_fs = a->font_size; a->doc_lh = a->line_height; }
     fz_bookmark bm = 0;
     fz_try(a->mctx) {
         fz_location loc = fz_location_from_page_number(a->mctx, a->doc, a->page);
@@ -1015,13 +1195,17 @@ static void save_progress(App *a) {
     b->total = a->total;
     b->has_progress = 1;
     b->read_at = (long long)time(NULL);
-    char path[1200], json[256];
+    b->layout_fs = a->doc_fs;
+    b->layout_lh = a->doc_lh;
+    b->layout_ver = LAYOUT_VERSION;
+    char path[1200], json[320];
     progress_path(b->id, path, sizeof path);
     int n = snprintf(json, sizeof json,
-                     "{\"bookmark\":%lld,\"page\":%d,\"total\":%d,\"read_at\":%lld}\n",
-                     (long long)bm, a->page, a->total, b->read_at);
+                     "{\"bookmark\":%lld,\"page\":%d,\"total\":%d,\"read_at\":%lld,"
+                     "\"fs\":%d,\"lh\":%d,\"lv\":%d}\n",
+                     (long long)bm, a->page, a->total, b->read_at,
+                     a->doc_fs, a->doc_lh, LAYOUT_VERSION);
     write_atomic(path, json, n);
-    write_atomic(LAST_FILE, b->id, strlen(b->id));
     a->dirty = 1;
 }
 
@@ -1082,11 +1266,8 @@ static void write_index(App *a) {
         char title[512], author[512];
         sanitize_field(b->title, title, sizeof title);
         sanitize_field(b->author, author, sizeof author);
-        struct stat st;
-        long long sz = 0, mt = 0;
-        if (stat(b->path, &st) == 0) { sz = (long long)st.st_size; mt = (long long)st.st_mtime; }
         off += snprintf(buf + off, cap - off, "%s\t%lld\t%lld\t%s\t%s\t%s\n",
-                        b->id, sz, mt, b->path, title, author);
+                        b->id, b->fsize, b->fmtime, b->path, title, author);
         if (off >= cap - 128) break;
     }
     buf[off] = 0;
@@ -1241,6 +1422,8 @@ static int rescan_library(App *a, const char *select_id) {
             }
             Book *b = &a->books[a->nbooks];
             memset(b, 0, sizeof *b);
+            b->fsize = (long long)st.st_size;
+            b->fmtime = (long long)st.st_mtime;
             int found = 0;
             for (int i = 0; i < ncache; i++) {
                 CacheEnt *c = &cache[i];
@@ -1307,10 +1490,14 @@ static void cover_path(const char *id, char *out, size_t sz) {
 }
 
 static void load_cover_cache(App *a, Book *b) {
-    char path[1200];
-    cover_path(b->id, path, sizeof path);
-    if (access(path, R_OK) != 0) return;
-    SDL_Surface *s = SDL_LoadBMP(path);
+    char path[1200], name[96];
+    snprintf(name, sizeof name, "%s.bmp", b->id);
+    static const char *dirs[] = { COVERS_DIR, COVERS_SHARE_DIR, COVERS_DATA_DIR };
+    SDL_Surface *s = NULL;
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]) && !s; i++) {
+        snprintf(path, sizeof path, "%s/%s", dirs[i], name);
+        if (access(path, R_OK) == 0) s = SDL_LoadBMP(path);
+    }
     if (!s) return;
     b->cover = SDL_CreateTextureFromSurface(a->ren, s);
     SDL_FreeSurface(s);
@@ -1320,10 +1507,8 @@ static void load_cover_cache(App *a, Book *b) {
 static void generate_cover(App *a, Book *b) {
     char path[1200];
     cover_path(b->id, path, sizeof path);
-    if (access(path, R_OK) == 0) {
-        load_cover_cache(a, b);
-        return;
-    }
+    load_cover_cache(a, b);
+    if (b->cover) return;
     fz_context *ctx = a->mctx;
     fz_document *doc = NULL;
     fz_page *page = NULL;
@@ -1386,12 +1571,23 @@ static int reader_layout_w(App *a) {
 static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
     fz_context *ctx = a->mctx;
     char css[512];
+    char sig[32], name[128], accel_path[1200];
     build_css(a, css, sizeof css);
+    accel_sig(a, sig, sizeof sig);
+    cache_file_name(b->id, sig, "accel", name, sizeof name);
+    int has_accel = (find_cache_file(name, accel_path, sizeof accel_path) == 0);
     fz_document *doc = NULL;
     fz_var(doc);
     err[0] = 0;
     fz_try(ctx) {
-        doc = fz_open_document(ctx, b->path);
+        if (has_accel) {
+            fz_try(ctx) {
+                doc = fz_open_accelerated_document(ctx, b->path, accel_path);
+            } fz_catch(ctx) {
+                doc = NULL;
+            }
+        }
+        if (!doc) doc = fz_open_document(ctx, b->path);
         if (fz_needs_password(ctx, doc)) fz_throw(ctx, FZ_ERROR_GENERIC, "documento protegido");
         fz_style_document(ctx, doc, 1, css);
         fz_layout_document(ctx, doc, reader_layout_w(a), CONTENT_H, (float)a->font_size);
@@ -1402,69 +1598,186 @@ static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
     return doc;
 }
 
-static void close_reader_doc(App *a) {
-    if (a->page_tex) { SDL_DestroyTexture(a->page_tex); a->page_tex = NULL; }
-    if (a->next_tex) { SDL_DestroyTexture(a->next_tex); a->next_tex = NULL; }
-    a->page_tex_w = a->page_tex_h = 0;
-    a->next_tex_w = a->next_tex_h = 0;
+static void drop_tex(SDL_Texture **tex, int *w, int *h) {
+    if (*tex) SDL_DestroyTexture(*tex);
+    *tex = NULL;
+    if (w) *w = 0;
+    if (h) *h = 0;
+}
+
+static void clear_page_neighbors(App *a) {
+    drop_tex(&a->next_tex, &a->next_tex_w, &a->next_tex_h);
+    drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
     a->next_page = -1;
+    a->prev_page = -1;
+}
+
+static void close_reader_views(App *a) {
+    drop_tex(&a->page_tex, &a->page_tex_w, &a->page_tex_h);
+    clear_page_neighbors(a);
+    drop_tex(&a->spare_tex, &a->spare_tex_w, &a->spare_tex_h);
+    if (a->page_pix) { fz_drop_pixmap(a->mctx, a->page_pix); a->page_pix = NULL; }
+}
+
+static void close_reader_doc(App *a) {
+    close_reader_views(a);
     if (a->doc) { fz_drop_document(a->mctx, a->doc); a->doc = NULL; }
 }
 
-static int render_page_texture(App *a, int page, SDL_Texture **out, int *out_w, int *out_h) {
+static void doc_cache_clear(App *a) {
+    for (int i = 0; i < 2; i++) {
+        if (a->doc_cache[i].doc) fz_drop_document(a->mctx, a->doc_cache[i].doc);
+        a->doc_cache[i].doc = NULL;
+        a->doc_cache[i].id[0] = 0;
+    }
+}
+
+static fz_document *doc_cache_take(App *a, Book *b) {
+    for (int i = 0; i < 2; i++) {
+        if (!a->doc_cache[i].doc) continue;
+        if (strcmp(a->doc_cache[i].id, b->id) != 0) continue;
+        if (a->doc_cache[i].font_size == a->font_size &&
+            a->doc_cache[i].line_height == a->line_height &&
+            a->doc_cache[i].theme == a->theme) {
+            fz_document *d = a->doc_cache[i].doc;
+            a->doc_cache[i].doc = NULL;
+            a->doc_cache[i].id[0] = 0;
+            return d;
+        }
+        fz_drop_document(a->mctx, a->doc_cache[i].doc);
+        a->doc_cache[i].doc = NULL;
+        a->doc_cache[i].id[0] = 0;
+    }
+    return NULL;
+}
+
+/* Guarda el documento actual en la caché LRU (2 libros) al volver a la
+   biblioteca, para que cambiar entre libros recientes sea instantáneo. */
+static void stash_reader_doc(App *a) {
+    if (!a->doc) { close_reader_views(a); return; }
+    close_reader_views(a);
+    Book *b = (a->cur_book >= 0 && a->cur_book < a->nbooks) ? &a->books[a->cur_book] : NULL;
+    if (!b) { fz_drop_document(a->mctx, a->doc); a->doc = NULL; return; }
+    int slot = -1;
+    for (int i = 0; i < 2; i++) {
+        if (a->doc_cache[i].doc && strcmp(a->doc_cache[i].id, b->id) == 0) {
+            fz_drop_document(a->mctx, a->doc_cache[i].doc);
+            slot = i;
+            break;
+        }
+        if (!a->doc_cache[i].doc && slot < 0) slot = i;
+    }
+    if (slot < 0) {
+        slot = (a->doc_cache[0].stamp <= a->doc_cache[1].stamp) ? 0 : 1;
+        fz_drop_document(a->mctx, a->doc_cache[slot].doc);
+    }
+    a->doc_cache[slot].doc = a->doc;
+    snprintf(a->doc_cache[slot].id, sizeof a->doc_cache[slot].id, "%s", b->id);
+    a->doc_cache[slot].font_size = a->font_size;
+    a->doc_cache[slot].line_height = a->line_height;
+    a->doc_cache[slot].theme = a->theme;
+    a->doc_cache[slot].stamp = ++a->doc_cache_clock;
+    a->doc = NULL;
+}
+
+/* Renderiza una página en una textura existente (si coincide el tamaño) o
+   crea una nueva. Reutiliza un único pixmap para evitar malloc/free de ~1 MB
+   en cada cambio de página. */
+static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int *out_h,
+                            int *tex_w, int *tex_h) {
     if (!a->doc) return -1;
     fz_context *ctx = a->mctx;
-    fz_pixmap *pix = NULL;
-    SDL_Texture *tex = NULL;
-    fz_var(pix);
+    fz_page *fpage = NULL;
+    fz_device *dev = NULL;
     int ok = -1;
+    fz_var(fpage);
+    fz_var(dev);
     fz_try(ctx) {
-        pix = fz_new_pixmap_from_page_number(ctx, a->doc, page, fz_identity, fz_device_rgb(ctx), 0);
-        tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24,
-                                SDL_TEXTUREACCESS_STREAMING, pix->w, pix->h);
-        if (tex) {
-            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
-            SDL_UpdateTexture(tex, NULL, pix->samples, pix->stride);
-            *out = tex;
-            *out_w = pix->w;
-            *out_h = pix->h;
-            ok = 0;
+        fpage = fz_load_page(ctx, a->doc, page);
+        fz_rect rect = fz_bound_page(ctx, fpage);
+        fz_irect bbox = fz_round_rect(rect);
+        int pw = bbox.x1 - bbox.x0;
+        int ph = bbox.y1 - bbox.y0;
+        if (pw <= 0 || ph <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
+        if (!a->page_pix || a->page_pix->w != pw || a->page_pix->h != ph ||
+            a->page_pix->x != bbox.x0 || a->page_pix->y != bbox.y0) {
+            if (a->page_pix) { fz_drop_pixmap(ctx, a->page_pix); a->page_pix = NULL; }
+            a->page_pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bbox, NULL, 0);
         }
+        fz_pixmap *pix = a->page_pix;
+        fz_clear_pixmap_with_value(ctx, pix, 0xFF);
+        dev = fz_new_draw_device(ctx, fz_identity, pix);
+        fz_run_page(ctx, fpage, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
+        fz_drop_device(ctx, dev);
+        dev = NULL;
+        fz_drop_page(ctx, fpage);
+        fpage = NULL;
+
+        if (!*tex || *tex_w != pix->w || *tex_h != pix->h) {
+            if (*tex) SDL_DestroyTexture(*tex);
+            *tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_RGB24,
+                                     SDL_TEXTUREACCESS_STREAMING, pix->w, pix->h);
+            if (!*tex) fz_throw(ctx, FZ_ERROR_GENERIC, "SDL_CreateTexture falló");
+            SDL_SetTextureBlendMode(*tex, SDL_BLENDMODE_NONE);
+            *tex_w = pix->w;
+            *tex_h = pix->h;
+        }
+        SDL_UpdateTexture(*tex, NULL, pix->samples, pix->stride);
+        if (out_w) *out_w = pix->w;
+        if (out_h) *out_h = pix->h;
+        ok = 0;
     } fz_always(ctx) {
-        if (pix) fz_drop_pixmap(ctx, pix);
+        if (dev) fz_drop_device(ctx, dev);
+        if (fpage) fz_drop_page(ctx, fpage);
     } fz_catch(ctx) {
         logmsg("error render página %d: %s", page + 1, fz_caught_message(ctx));
     }
-    if (ok != 0 && tex) SDL_DestroyTexture(tex);
     return ok;
 }
 
 static int render_reader_page(App *a) {
     if (!a->doc) return -1;
-    if (a->next_tex) { SDL_DestroyTexture(a->next_tex); a->next_tex = NULL; }
-    a->next_page = -1;
-    SDL_Texture *tex = NULL;
-    int tw = 0, th = 0;
-    if (render_page_texture(a, a->page, &tex, &tw, &th) != 0) return -1;
-    if (a->page_tex) SDL_DestroyTexture(a->page_tex);
-    a->page_tex = tex;
-    a->page_tex_w = tw;
-    a->page_tex_h = th;
+    clear_page_neighbors(a);
+    a->prev_page = -1;
+    if (render_page_into(a, a->page, &a->page_tex, &a->page_tex_w, &a->page_tex_h,
+                         &a->page_tex_w, &a->page_tex_h) != 0)
+        return -1;
     return 0;
 }
 
-static void prefetch_next_page(App *a) {
+static void prefetch_neighbor(App *a) {
     if (a->mode != MODE_READER || !a->doc) return;
-    if (a->next_tex) return;
-    int p = a->page + 1;
-    if (p >= a->total) return;
-    SDL_Texture *tex = NULL;
-    int tw = 0, th = 0;
-    if (render_page_texture(a, p, &tex, &tw, &th) == 0) {
-        a->next_tex = tex;
-        a->next_tex_w = tw;
-        a->next_tex_h = th;
-        a->next_page = p;
+    if (a->page_dir >= 0) {
+        int p = a->page + 1;
+        if (p >= a->total) return;
+        if (a->next_tex && a->next_page == p) return;
+        drop_tex(&a->next_tex, &a->next_tex_w, &a->next_tex_h);
+        a->next_page = -1;
+        if (render_page_into(a, p, &a->spare_tex, &a->spare_tex_w, &a->spare_tex_h,
+                             &a->spare_tex_w, &a->spare_tex_h) == 0) {
+            a->next_tex = a->spare_tex;
+            a->next_tex_w = a->spare_tex_w;
+            a->next_tex_h = a->spare_tex_h;
+            a->next_page = p;
+            a->spare_tex = NULL;
+            a->spare_tex_w = a->spare_tex_h = 0;
+        }
+    } else {
+        int p = a->page - 1;
+        if (p < 0) return;
+        if (a->prev_tex && a->prev_page == p) return;
+        drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
+        a->prev_page = -1;
+        if (render_page_into(a, p, &a->spare_tex, &a->spare_tex_w, &a->spare_tex_h,
+                             &a->spare_tex_w, &a->spare_tex_h) == 0) {
+            a->prev_tex = a->spare_tex;
+            a->prev_tex_w = a->spare_tex_w;
+            a->prev_tex_h = a->spare_tex_h;
+            a->prev_page = p;
+            a->spare_tex = NULL;
+            a->spare_tex_w = a->spare_tex_h = 0;
+        }
     }
 }
 
@@ -1595,13 +1908,15 @@ static void save_settings_url(App *a) {
 }
 
 static void load_outline(App *a);
+static void ensure_accel_saved(App *a, fz_document *doc, const char *id);
 static void update_chapter(App *a);
 
 static void open_book(App *a, int book_index) {
     if (book_index < 0 || book_index >= a->nbooks) return;
     Book *b = &a->books[book_index];
     char err[256] = "";
-    fz_document *doc = open_layout_doc(a, b, err, sizeof err);
+    fz_document *doc = doc_cache_take(a, b);
+    if (!doc) doc = open_layout_doc(a, b, err, sizeof err);
     if (!doc) {
         logmsg("error abriendo %s: %s", b->path, err);
         char body[600];
@@ -1616,10 +1931,19 @@ static void open_book(App *a, int book_index) {
         total = fz_count_pages(ctx, doc);
         if (total <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
         if (b->has_progress) {
-            fz_location loc = fz_lookup_bookmark(ctx, doc, (fz_bookmark)b->bookmark);
-            int pg = fz_page_number_from_location(ctx, doc, loc);
-            if (pg >= 0 && pg < total) page = pg;
-            else page = b->page;
+            if (b->layout_ver == LAYOUT_VERSION && b->layout_fs == a->font_size &&
+                b->layout_lh == a->line_height && b->total > 0) {
+                /* Mismo layout que cuando se guardó: la página guardada es
+                   válida y evitamos el lookup_bookmark (que forzaría el
+                   layout de todos los capítulos). */
+                page = b->page;
+            } else {
+                /* Layout distinto: preservar el bookmark layout-independiente. */
+                fz_location loc = fz_lookup_bookmark(ctx, doc, (fz_bookmark)b->bookmark);
+                int pg = fz_page_number_from_location(ctx, doc, loc);
+                if (pg >= 0 && pg < total) page = pg;
+                else page = b->page;
+            }
         }
     } fz_catch(ctx) {
         failed = 1;
@@ -1635,14 +1959,18 @@ static void open_book(App *a, int book_index) {
     close_reader_doc(a);
     a->doc = doc;
     a->cur_book = book_index;
+    a->doc_fs = a->font_size;
+    a->doc_lh = a->line_height;
     a->total = total;
     a->page = page;
     a->mode = MODE_READER;
+    a->page_dir = 1;
     a->search_active = 0;
     snprintf(a->last_id, sizeof a->last_id, "%s", b->id);
     write_atomic(LAST_FILE, b->id, strlen(b->id));
     a->osd[0] = 0;
     load_outline(a);
+    ensure_accel_saved(a, doc, b->id);
     update_chapter(a);
     render_reader_page(a);
     save_progress(a);
@@ -1713,18 +2041,97 @@ static void flatten_outline(App *a, fz_outline *o, int depth) {
     }
 }
 
+static int load_outline_cache(App *a, const char *id) {
+    char sig[32], name[160], path[1200];
+    layout_sig(a, sig, sizeof sig);
+    cache_file_name(id, sig, "outline", name, sizeof name);
+    if (find_cache_file(name, path, sizeof path) != 0) return 0;
+    size_t len = 0;
+    char *buf = read_whole_file(path, &len);
+    if (!buf) return 0;
+    char *nl = strchr(buf, '\n');
+    if (!nl || strncmp(buf, sig, (size_t)(nl - buf)) != 0 || (size_t)(nl - buf) != strlen(sig)) {
+        free(buf);
+        return 0;
+    }
+    a->noutline = 0;
+    char *p = nl + 1;
+    while (*p && a->noutline < MAX_OUTLINE) {
+        char *e = strchr(p, '\n');
+        if (e) *e = 0;
+        if (*p) {
+            char *t1 = strchr(p, '\t');
+            char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+            if (t1 && t2) {
+                *t1 = 0;
+                *t2 = 0;
+                OutlineItem *it = &a->outline[a->noutline++];
+                it->page = atoi(p);
+                it->depth = atoi(t1 + 1);
+                snprintf(it->title, sizeof it->title, "%s", t2 + 1);
+            }
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    free(buf);
+    return 1;
+}
+
+static void save_outline_cache(App *a, const char *id) {
+    char sig[32], name[160], path[1200];
+    layout_sig(a, sig, sizeof sig);
+    cache_file_name(id, sig, "outline", name, sizeof name);
+    snprintf(path, sizeof path, "%s/%s", CACHE_DIR, name);
+    size_t cap = 64 + (size_t)(a->noutline + 1) * 260;
+    char *buf = malloc(cap);
+    if (!buf) return;
+    size_t off = (size_t)snprintf(buf, cap, "%s\n", sig);
+    for (int i = 0; i < a->noutline; i++) {
+        OutlineItem *it = &a->outline[i];
+        int n = snprintf(buf + off, cap - off, "%d\t%d\t%s\n", it->page, it->depth, it->title);
+        if (n < 0 || (size_t)n >= cap - off) break;
+        off += (size_t)n;
+    }
+    write_atomic(path, buf, off);
+    free(buf);
+}
+
 static void load_outline(App *a) {
     a->noutline = 0;
     if (!a->doc) return;
+    const char *id = NULL;
+    if (a->cur_book >= 0 && a->cur_book < a->nbooks) id = a->books[a->cur_book].id;
+    if (id && load_outline_cache(a, id)) return;
     fz_outline *outline = NULL;
     fz_try(a->mctx) {
         outline = fz_load_outline(a->mctx, a->doc);
     } fz_catch(a->mctx) {
         outline = NULL;
     }
-    if (!outline) return;
-    flatten_outline(a, outline, 0);
-    fz_drop_outline(a->mctx, outline);
+    if (outline) {
+        flatten_outline(a, outline, 0);
+        fz_drop_outline(a->mctx, outline);
+    }
+    if (id) save_outline_cache(a, id);
+}
+
+static void ensure_accel_saved(App *a, fz_document *doc, const char *id) {
+    if (!doc || !id) return;
+    char sig[32], name[160], existing[1200];
+    accel_sig(a, sig, sizeof sig);
+    cache_file_name(id, sig, "accel", name, sizeof name);
+    if (find_cache_file(name, existing, sizeof existing) == 0) return;
+    if (!fz_document_supports_accelerator(a->mctx, doc)) return;
+    char path[1200], tmp[1220];
+    snprintf(path, sizeof path, "%s/%s", CACHE_DIR, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    fz_try(a->mctx) {
+        fz_save_accelerator(a->mctx, doc, tmp);
+        if (rename(tmp, path) != 0) unlink(tmp);
+    } fz_catch(a->mctx) {
+        unlink(tmp);
+    }
 }
 
 static void update_chapter(App *a) {
@@ -1810,20 +2217,34 @@ static void cycle_line_height(App *a) {
     show_osd(a, "Interlineado %.2f", (double)a->line_height / 100.0);
 }
 
+static void recycle_tex(App *a, SDL_Texture *tex, int w, int h) {
+    if (!tex) return;
+    if (a->spare_tex) SDL_DestroyTexture(a->spare_tex);
+    a->spare_tex = tex;
+    a->spare_tex_w = w;
+    a->spare_tex_h = h;
+}
+
 static void reader_next(App *a) {
     if (!a->doc || a->page >= a->total - 1) return;
     if (a->next_tex && a->next_page == a->page + 1) {
-        if (a->page_tex) SDL_DestroyTexture(a->page_tex);
+        recycle_tex(a, a->prev_tex, a->prev_tex_w, a->prev_tex_h);
+        a->prev_tex = a->page_tex;
+        a->prev_tex_w = a->page_tex_w;
+        a->prev_tex_h = a->page_tex_h;
+        a->prev_page = a->page;
         a->page_tex = a->next_tex;
         a->page_tex_w = a->next_tex_w;
         a->page_tex_h = a->next_tex_h;
         a->next_tex = NULL;
+        a->next_tex_w = a->next_tex_h = 0;
         a->next_page = -1;
         a->page++;
     } else {
         a->page++;
         render_reader_page(a);
     }
+    a->page_dir = 1;
     update_chapter(a);
     save_progress(a);
     a->need_redraw = 1;
@@ -1831,9 +2252,25 @@ static void reader_next(App *a) {
 
 static void reader_prev(App *a) {
     if (!a->doc || a->page <= 0) return;
-    a->page--;
+    if (a->prev_tex && a->prev_page == a->page - 1) {
+        recycle_tex(a, a->next_tex, a->next_tex_w, a->next_tex_h);
+        a->next_tex = a->page_tex;
+        a->next_tex_w = a->page_tex_w;
+        a->next_tex_h = a->page_tex_h;
+        a->next_page = a->page;
+        a->page_tex = a->prev_tex;
+        a->page_tex_w = a->prev_tex_w;
+        a->page_tex_h = a->prev_tex_h;
+        a->prev_tex = NULL;
+        a->prev_tex_w = a->prev_tex_h = 0;
+        a->prev_page = -1;
+        a->page--;
+    } else {
+        a->page--;
+        render_reader_page(a);
+    }
+    a->page_dir = -1;
     update_chapter(a);
-    render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
 }
@@ -1843,7 +2280,7 @@ static void reader_to_library(App *a) {
     if (a->cur_book >= 0 && a->cur_book < a->nbooks)
         snprintf(keep_id, sizeof keep_id, "%s", a->books[a->cur_book].id);
     if (a->doc) save_progress(a);
-    close_reader_doc(a);
+    stash_reader_doc(a);
     a->mode = MODE_LIBRARY;
     if (a->nbooks > 1) qsort(a->books, a->nbooks, sizeof(Book), cmp_books);
     apply_filter(a);
@@ -2577,10 +3014,62 @@ static void draw_sidebar(App *a) {
     draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 558, 0, 1);
 }
 
+static int sidebar_cache_matches(App *a) {
+    if (!a->sidebar_tex || !a->sidebar_valid) return 0;
+    if (a->sidebar_w != WIN_W || a->sidebar_h != WIN_H) return 0;
+    if (a->sb_mode != a->mode || a->sb_theme != a->theme) return 0;
+    if (a->sb_present != a->battery_present || a->sb_pct != a->battery_pct ||
+        a->sb_charging != a->battery_charging || a->sb_ac != a->ac_state ||
+        a->sb_wifi != a->wifi_up)
+        return 0;
+    if (strcmp(a->sb_ip, a->net_ip) != 0) return 0;
+    return 1;
+}
+
+static void draw_sidebar_cached(App *a) {
+    if (!a->sidebar_tex) {
+        a->sidebar_tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_TARGET, WIN_W, WIN_H);
+        if (!a->sidebar_tex) {
+            draw_sidebar(a);
+            return;
+        }
+        a->sidebar_w = WIN_W;
+        a->sidebar_h = WIN_H;
+        a->sidebar_valid = 0;
+    }
+    if (!sidebar_cache_matches(a)) {
+        Theme *t = &a->themes[a->theme];
+        if (SDL_SetRenderTarget(a->ren, a->sidebar_tex) != 0) {
+            SDL_DestroyTexture(a->sidebar_tex);
+            a->sidebar_tex = NULL;
+            draw_sidebar(a);
+            return;
+        }
+        set_color(a->ren, t->bg, 255);
+        SDL_RenderClear(a->ren);
+        draw_sidebar(a);
+        SDL_SetRenderTarget(a->ren, NULL);
+        SDL_SetTextureBlendMode(a->sidebar_tex, SDL_BLENDMODE_NONE);
+        a->sidebar_valid = 1;
+        a->sb_mode = a->mode;
+        a->sb_theme = a->theme;
+        a->sb_present = a->battery_present;
+        a->sb_pct = a->battery_pct;
+        a->sb_charging = a->battery_charging;
+        a->sb_ac = a->ac_state;
+        a->sb_wifi = a->wifi_up;
+        snprintf(a->sb_ip, sizeof a->sb_ip, "%s", a->net_ip);
+    }
+    SDL_Rect src = { SIDEBAR_X, 12, SIDEBAR_W, 576 };
+    SDL_Rect dst = src;
+    SDL_RenderCopy(a->ren, a->sidebar_tex, &src, &dst);
+}
+
 static void draw_current(App *a) {
     if (a->mode == MODE_READER) draw_reader(a);
     else draw_library(a);
-    draw_sidebar(a);
+    draw_sidebar_cached(a);
     draw_osd(a);
     if (a->modal != MODAL_NONE) draw_modal(a);
 }
@@ -2952,6 +3441,7 @@ static void ensure_dirs(void) {
     mkdir(RUN_DIR, 0755);
     mkdir(PROGRESS_DIR, 0755);
     mkdir(COVERS_DIR, 0755);
+    mkdir(CACHE_DIR, 0755);
 }
 
 static int save_frame_bmp(App *a, const char *path) {
@@ -3049,7 +3539,9 @@ int main(int argc, char **argv) {
     load_saved_wifi(&app);
     if (init_sdl(&app) != 0) return 1;
 
-    app.mctx = fz_new_context(NULL, NULL, FZ_STORE_UNLIMITED);
+    /* Presupuesto acotado de caché MuPDF: evita crecimiento sin límite en
+       2 GB de RAM manteniendo capítulos/imágenes recientes en memoria. */
+    app.mctx = fz_new_context(NULL, NULL, 128 << 20);
     if (!app.mctx) { logmsg("fz_new_context falló"); return 1; }
     /* Los CSS de los EPUB suelen tener errores/fuentes faltantes: no inundar
        el log (en la netbook es lento y en serie bloquea la UI). */
@@ -3072,10 +3564,12 @@ int main(int argc, char **argv) {
     if (app.snapshot) {
         int rc = do_snapshot(&app, shot_state, shot_theme, shot_page, shot_book, shot_path);
         close_reader_doc(&app);
+        doc_cache_clear(&app);
         free_books(&app);
         free(app.filtered);
         if (app.mctx) fz_drop_context(app.mctx);
         text_cache_clear();
+        if (app.sidebar_tex) SDL_DestroyTexture(app.sidebar_tex);
         if (app.ren) SDL_DestroyRenderer(app.ren);
         if (app.win) SDL_DestroyWindow(app.win);
         TTF_Quit();
@@ -3115,23 +3609,32 @@ int main(int argc, char **argv) {
         else wifi_scan_and_show(&app);
     }
 
+    app.next_power_ms = SDL_GetTicks() + BATTERY_POLL_MS;
+    Uint32 next_usb_ms = SDL_GetTicks() + USB_POLL_MS;
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
-        struct stat ust;
-        if (stat(IMPORT_STAMP, &ust) == 0 && ust.st_mtime != app.usb_stamp) {
-            app.usb_stamp = ust.st_mtime;
-            app.usb_pending = 1;
-        }
-        if (stat(BOOKS_DIR, &ust) == 0 && ust.st_mtime != app.books_stamp) {
-            app.books_stamp = ust.st_mtime;
-            app.usb_pending = 1;
+        reap_children(&app);
+        if ((Sint32)(now - next_usb_ms) >= 0) {
+            next_usb_ms = now + USB_POLL_MS;
+            struct stat ust;
+            if (stat(IMPORT_STAMP, &ust) == 0 && ust.st_mtime != app.usb_stamp) {
+                app.usb_stamp = ust.st_mtime;
+                app.usb_pending = 1;
+            }
+            /* /data/books sólo puede cambiar externamente si el rsync daemon
+               está activo (WiFi encendido); no tocar el HDD en batería. */
+            if (app.wifi_up && stat(BOOKS_DIR, &ust) == 0 && ust.st_mtime != app.books_stamp) {
+                app.books_stamp = ust.st_mtime;
+                app.usb_pending = 1;
+            }
         }
         if (app.usb_pending && app.modal == MODAL_NONE && app.mode == MODE_LIBRARY) {
             char keep_id[65] = "";
             if (app.nfiltered > 0 && app.sel >= 0 && app.sel < app.nfiltered)
                 snprintf(keep_id, sizeof keep_id, "%s", app.books[app.filtered[app.sel]].id);
             rescan_library(&app, keep_id[0] ? keep_id : app.last_id);
-            if (stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
+            struct stat ust;
+            if (app.wifi_up && stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
             app.usb_pending = 0;
             show_osd(&app, "Biblioteca actualizada: %d libros", app.nbooks);
             request_frame(&app);
@@ -3148,7 +3651,7 @@ int main(int argc, char **argv) {
         }
         if (app.ac_state && app.dirty &&
             (Uint32)(now - app.last_flush_ms) >= FLUSH_INTERVAL_MS) {
-            flush_now(&app);
+            flush_async(&app);
         }
 
         if (app.need_redraw) {
@@ -3164,13 +3667,13 @@ int main(int argc, char **argv) {
             app.need_redraw = 0;
         }
         /* Mientras esperamos la próxima tecla, dejamos pre-renderizada la
-           página siguiente (la pantalla ya está presentada). */
-        if (app.modal == MODAL_NONE && app.mode == MODE_READER && app.doc &&
-            !app.next_tex)
-            prefetch_next_page(&app);
+           página vecina en la dirección de lectura (la pantalla ya está
+           presentada). */
+        if (app.modal == MODAL_NONE && app.mode == MODE_READER && app.doc)
+            prefetch_neighbor(&app);
 
-        Uint32 timeout = 1000;
         now = SDL_GetTicks();
+        Uint32 timeout = USB_POLL_MS;
         if (app.osd[0]) {
             Sint32 d = (Sint32)(app.osd_until - now);
             if (d < 0) d = 0;
@@ -3198,10 +3701,12 @@ int main(int argc, char **argv) {
     if (app.mode == MODE_READER && app.doc) save_progress(&app);
     flush_now(&app);
     close_reader_doc(&app);
+    doc_cache_clear(&app);
     free_books(&app);
     free(app.filtered);
     if (app.mctx) fz_drop_context(app.mctx);
     text_cache_clear();
+    if (app.sidebar_tex) SDL_DestroyTexture(app.sidebar_tex);
     if (app.ren) SDL_DestroyRenderer(app.ren);
     if (app.win) SDL_DestroyWindow(app.win);
     TTF_Quit();
