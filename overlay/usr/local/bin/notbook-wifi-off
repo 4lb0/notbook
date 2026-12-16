@@ -5,6 +5,8 @@
 # HP Mini el LED vuelve a prenderse.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
+/usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
+
 leds_off() {
   for led in /sys/class/leds/*; do
     [ -e "$led" ] || continue

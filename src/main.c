@@ -11,6 +11,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <glob.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <math.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -56,6 +60,8 @@
 #define WIFI_BIN "/usr/local/bin/notbook-wifi"
 #define IMPORT_BIN "/usr/local/bin/notbook-import-usb"
 #define IMPORT_STAMP RUN_DIR "/usb-imported"
+#define SYNC_URL_FILE RUN_DIR "/sync_url"
+#define DEFAULT_SYNC_URL "rsync://10.0.2.2:8730/ebooks/"
 
 #define MAX_SAVED_WIFI 16
 #define MAX_SCAN_WIFI 8
@@ -130,7 +136,8 @@ typedef struct {
 
 enum { MODE_LIBRARY = 0, MODE_READER = 1 };
 enum { MODAL_NONE = 0, MODAL_SYNC, MODAL_NOTICE, MODAL_CONFIRM_POWER,
-       MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_GOTO_PAGE, MODAL_CHAPTERS };
+       MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_GOTO_PAGE, MODAL_CHAPTERS,
+       MODAL_SYNC_URL };
 
 typedef struct {
     SDL_Window *win;
@@ -206,6 +213,14 @@ typedef struct {
     /* Importación en caliente desde USB */
     time_t usb_stamp;
     int usb_pending;
+
+    /* URL de sincronización configurable (A en biblioteca) */
+    char sync_url[256];
+    char sync_url_edit[256];
+
+    /* IP de red y detección de cambios externos en /data/books */
+    char net_ip[32];
+    time_t books_stamp;
 
     WifiNet saved_wifi[MAX_SAVED_WIFI];
     int nsaved_wifi;
@@ -818,9 +833,40 @@ static int wifi_is_active(void) {
     return active;
 }
 
+static void refresh_net_ip(App *a) {
+    char best[32] = "";
+    char wlan[32] = "";
+    struct ifaddrs *ifs = NULL;
+    if (getifaddrs(&ifs) == 0) {
+        for (struct ifaddrs *ifa = ifs; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if (!(ifa->ifa_flags & IFF_UP)) continue;
+            struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+            char ip[INET_ADDRSTRLEN];
+            if (!inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof ip)) continue;
+            if (strncmp(ip, "127.", 4) == 0) continue;
+            if (strncmp(ifa->ifa_name, "wlan", 4) == 0 ||
+                strncmp(ifa->ifa_name, "wlp", 3) == 0) {
+                snprintf(wlan, sizeof wlan, "%s", ip);
+                break;
+            }
+            if (!best[0] && (strncmp(ifa->ifa_name, "eth", 3) == 0 ||
+                             strncmp(ifa->ifa_name, "en", 2) == 0))
+                snprintf(best, sizeof best, "%s", ip);
+        }
+        freeifaddrs(ifs);
+    }
+    const char *ip = wlan[0] ? wlan : best;
+    if (strcmp(a->net_ip, ip) != 0) {
+        snprintf(a->net_ip, sizeof a->net_ip, "%s", ip);
+        a->need_redraw = 1;
+    }
+}
+
 static void update_power_state(App *a, int force) {
     int mains = ac_is_online();
     battery_read(a);
+    refresh_net_ip(a);
     int plugged = mains || a->battery_charging;
     int wifi = wifi_is_active();
     if (force || plugged != a->ac_state) {
@@ -930,6 +976,13 @@ static void load_settings(App *a) {
             a->font_size = (int)v;
         if (parse_json_long(buf, "line_height", &v) == 0 && v >= 120 && v <= 200)
             a->line_height = (int)v;
+    }
+    snprintf(a->sync_url, sizeof a->sync_url, "%s", DEFAULT_SYNC_URL);
+    char ubuf[256];
+    if (read_file(SYNC_URL_FILE, ubuf, sizeof ubuf) > 0) {
+        char *nl = strpbrk(ubuf, "\r\n");
+        if (nl) *nl = 0;
+        if (ubuf[0]) snprintf(a->sync_url, sizeof a->sync_url, "%s", ubuf);
     }
     a->brightness = brightness_get();
     if (read_file(LAST_FILE, a->last_id, sizeof a->last_id) <= 0) a->last_id[0] = 0;
@@ -1477,6 +1530,66 @@ static void wifi_modal_close(App *a, int save_and_connect_hint) {
     }
 }
 
+static void wifi_connect_saved(App *a) {
+    char ssid[65];
+    snprintf(ssid, sizeof ssid, "%s", a->wifi_pending_ssid);
+    snprintf(a->modal_title, sizeof a->modal_title, "Conectando WiFi");
+    snprintf(a->modal_body, sizeof a->modal_body, "Probando conexión a «%s»…", ssid);
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
+    a->modal = MODAL_SYNC;
+    a->osd[0] = 0;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+    int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+    a->modal = MODAL_NONE;
+    if (rc == 0) {
+        update_power_state(a, 1);
+        char body[512];
+        if (a->net_ip[0])
+            snprintf(body, sizeof body,
+                     "Conectado a «%s» · IP %s\nWiFi encendido · rsync externo: rsync://%s:8730/books/",
+                     ssid, a->net_ip, a->net_ip);
+        else
+            snprintf(body, sizeof body,
+                     "Conectado a «%s». WiFi encendido (sin IP visible todavía).", ssid);
+        show_notice(a, "WiFi conectado", body);
+    } else {
+        system(WIFI_BIN " off >/dev/null 2>&1");
+        update_power_state(a, 1);
+        show_notice(a, "No se pudo conectar",
+                    "No se asoció o no obtuvo IP. Revisá la contraseña y el alcance de la red; probá de nuevo con W.");
+    }
+    a->need_redraw = 1;
+}
+
+static void open_settings(App *a) {
+    snprintf(a->sync_url_edit, sizeof a->sync_url_edit, "%s", a->sync_url);
+    a->modal = MODAL_SYNC_URL;
+    a->need_redraw = 1;
+}
+
+static void save_settings_url(App *a) {
+    char *p = a->sync_url_edit;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t n = strlen(p);
+    while (n > 0 && (p[n-1] == ' ' || p[n-1] == '\t' || p[n-1] == '\r' || p[n-1] == '\n')) n--;
+    if (n == 0) {
+        snprintf(a->sync_url, sizeof a->sync_url, "%s", DEFAULT_SYNC_URL);
+    } else {
+        if (n >= sizeof a->sync_url) n = sizeof a->sync_url - 1;
+        memcpy(a->sync_url, p, n);
+        a->sync_url[n] = 0;
+    }
+    char buf[300];
+    int len = snprintf(buf, sizeof buf, "%s\n", a->sync_url);
+    write_atomic(SYNC_URL_FILE, buf, (size_t)len);
+    a->dirty = 1;
+    a->modal = MODAL_NONE;
+    show_osd(a, "Servidor guardado");
+    a->need_redraw = 1;
+}
+
 static void open_book(App *a, int book_index) {
     if (book_index < 0 || book_index >= a->nbooks) return;
     Book *b = &a->books[book_index];
@@ -1839,8 +1952,13 @@ static void trigger_sync(App *a) {
     int added = a->nbooks - before;
     char body[512];
     if (rc == 0) {
-        snprintf(a->modal_body, sizeof a->modal_body,
-                 "Biblioteca actualizada: %d libros (%+d nuevos).", a->nbooks, added);
+        if (a->net_ip[0])
+            snprintf(a->modal_body, sizeof a->modal_body,
+                     "Biblioteca actualizada: %d libros (%+d nuevos).\nIP %s · rsync externo: rsync://%s:8730/books/",
+                     a->nbooks, added, a->net_ip, a->net_ip);
+        else
+            snprintf(a->modal_body, sizeof a->modal_body,
+                     "Biblioteca actualizada: %d libros (%+d nuevos).", a->nbooks, added);
     } else {
         snprintf(a->modal_body, sizeof a->modal_body,
                  "No se pudo sincronizar. Configurá el WiFi con W o revisá /etc/notbook/sync.conf.");
@@ -2025,6 +2143,26 @@ static void draw_modal(App *a) {
             draw_text(a, a->f_small, pg, t->muted, x + w - 34, ry + 6, 50, 2);
         }
         draw_text(a, a->f_small, "↑↓ Elegir   Enter Ir al capítulo   Esc Cancelar",
+                  t->accent, x + w / 2, y + h - 34, w - 60, 1);
+        return;
+    }
+
+    if (a->modal == MODAL_SYNC_URL) {
+        int w = 760, h = 206;
+        int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
+        fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
+        draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
+        fill_round_rect(a->ren, x + 30, y + 26, 5, 30, 2, t->accent, 255);
+        draw_text(a, a->f_h2, "Servidor de sincronización", t->fg, x + 50, y + 20, w - 90, 0);
+        draw_text(a, a->f_small, "URL de rsync (ej. rsync://192.168.0.10:8730/ebooks/)",
+                  t->muted, x + 34, y + 68, w - 68, 0);
+        int bx = x + 34, by = y + 92, bw = w - 68, bh = 34;
+        fill_round_rect(a->ren, bx, by, bw, bh, 8, t->bg, 255);
+        draw_outline_round(a->ren, bx, by, bw, bh, 8, t->accent, 255);
+        char shown[300];
+        snprintf(shown, sizeof shown, "%s_", a->sync_url_edit);
+        draw_text(a, a->f_ui, shown, t->fg, bx + 14, by + 5, bw - 28, 0);
+        draw_text(a, a->f_small, "Enter Guardar   Esc Cancelar",
                   t->accent, x + w / 2, y + h - 34, w - 60, 1);
         return;
     }
@@ -2282,7 +2420,7 @@ typedef struct {
 enum {
     IC_NONE = 0, IC_PAGE, IC_TEXT, IC_LINE, IC_SUN, IC_THEME, IC_NOTES,
     IC_GOTO, IC_CHAPTERS, IC_POWER, IC_MOVE, IC_READ, IC_SEARCH, IC_SYNC,
-    IC_WIFI, IC_CLOSE, IC_CURSOR, IC_ENTER, IC_BACKSPACE
+    IC_WIFI, IC_CLOSE, IC_CURSOR, IC_ENTER, IC_BACKSPACE, IC_SETTINGS
 };
 
 static void ic_line(SDL_Renderer *r, int x1, int y1, int x2, int y2, SDL_Color c) {
@@ -2436,6 +2574,16 @@ static void draw_icon_box(App *a, int icon, int x, int y) {
         ic_line(a->ren, x + 4, y + 11, x + 8, y + 7, c);
         ic_line(a->ren, x + 4, y + 11, x + 8, y + 15, c);
         break;
+    case IC_SETTINGS:
+        ic_circle(a->ren, cx, cy, 4, c);
+        ic_circle(a->ren, cx, cy, 1, c);
+        for (int k = 0; k < 8; k++) {
+            double ar = k * 3.14159265 / 4.0;
+            int x1 = cx + (int)floor(cos(ar) * 5), y1 = cy + (int)floor(sin(ar) * 5);
+            int x2 = cx + (int)floor(cos(ar) * 8), y2 = cy + (int)floor(sin(ar) * 8);
+            ic_line(a->ren, x1, y1, x2, y2, c);
+        }
+        break;
     case IC_BACKSPACE:
         ic_line(a->ren, x + 6, y + 3, x + 15, y + 3, c);
         ic_line(a->ren, x + 15, y + 3, x + 15, y + 15, c);
@@ -2498,15 +2646,18 @@ static void draw_sidebar(App *a) {
     draw_icon_wifi(a->ren, cx, 150, a->wifi_up, a->wifi_up ? t->accent : t->muted);
     draw_text(a, a->f_tiny, a->wifi_up ? "WiFi activo" : "WiFi apagado",
               a->wifi_up ? t->accent : t->muted, cx, 158, 0, 1);
+    if (a->net_ip[0])
+        draw_text(a, a->f_tiny, a->net_ip, t->fg, cx, 173, 0, 1);
 
-    fill_round_rect(a->ren, x + 14, 180, w - 28, 1, 0, t->border, 255);
-    draw_text(a, a->f_tiny, "ATAJOS", t->muted, cx, 190, 0, 1);
+    fill_round_rect(a->ren, x + 14, 194, w - 28, 1, 0, t->border, 255);
+    draw_text(a, a->f_tiny, "ATAJOS", t->muted, cx, 204, 0, 1);
 
     static const SideKey lib_keys[] = {
         { IC_MOVE, "Mover", "←→" }, { IC_READ, "Leer", "Enter" },
         { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" },
         { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
-        { IC_SUN, "Brillo", "[ ]" }, { IC_POWER, "Apagar", "Q" }
+        { IC_SUN, "Brillo", "[ ]" }, { IC_SETTINGS, "Ajustes", "A" },
+        { IC_POWER, "Apagar", "Q" }
     };
     static const SideKey reader_keys[] = {
         { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
@@ -2529,7 +2680,7 @@ static void draw_sidebar(App *a) {
     } else {
         keys = reader_keys; nkeys = (int)(sizeof(reader_keys) / sizeof(reader_keys[0]));
     }
-    int ry = 212;
+    int ry = 226;
     for (int i = 0; i < nkeys; i++) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
     }
@@ -2602,6 +2753,16 @@ static void handle_key(App *a, SDL_Keycode k) {
             } else if (k == SDLK_ESCAPE) {
                 wifi_modal_close(a, 0);
             }
+        } else if (a->modal == MODAL_SYNC_URL) {
+            if (k == SDLK_ESCAPE) {
+                a->modal = MODAL_NONE;
+                request_frame(a);
+            } else if (k == SDLK_BACKSPACE) {
+                utf8_pop(a->sync_url_edit);
+                request_frame(a);
+            } else if (is_enter(k)) {
+                save_settings_url(a);
+            }
         } else if (a->modal == MODAL_WIFI_PASS) {
             if (k == SDLK_ESCAPE) {
                 wifi_modal_close(a, 0);
@@ -2611,9 +2772,8 @@ static void handle_key(App *a, SDL_Keycode k) {
             } else if (is_enter(k)) {
                 wifi_save_net(a, a->wifi_pending_ssid, a->wifi_pass);
                 logmsg("wifi guardada: %s", a->wifi_pending_ssid);
-                int auto_sync = (a->nbooks == 0);
-                wifi_modal_close(a, auto_sync ? 0 : 1);
-                if (auto_sync) trigger_sync(a);
+                a->modal = MODAL_NONE;
+                wifi_connect_saved(a);
             }
         } else if (a->modal == MODAL_GOTO_PAGE) {
             if (k == SDLK_ESCAPE) {
@@ -2624,6 +2784,16 @@ static void handle_key(App *a, SDL_Keycode k) {
                 request_frame(a);
             } else if (is_enter(k)) {
                 goto_page_confirm(a);
+            }
+        } else if (a->modal == MODAL_SYNC_URL) {
+            if (k == SDLK_ESCAPE) {
+                a->modal = MODAL_NONE;
+                request_frame(a);
+            } else if (k == SDLK_BACKSPACE) {
+                utf8_pop(a->sync_url_edit);
+                request_frame(a);
+            } else if (is_enter(k)) {
+                save_settings_url(a);
             }
         } else if (a->modal == MODAL_CHAPTERS) {
             if (k == SDLK_ESCAPE) {
@@ -2717,6 +2887,7 @@ static void handle_key(App *a, SDL_Keycode k) {
         else if (k == SDLK_END) { a->sel = a->nfiltered ? a->nfiltered - 1 : 0; request_frame(a); }
         else if (k == SDLK_s) trigger_sync(a);
         else if (k == SDLK_w) wifi_scan_and_show(a);
+        else if (k == SDLK_a) open_settings(a);
         else if (k == SDLK_t) toggle_theme(a);
         else if (k == SDLK_r) {
             char keep[65] = "";
@@ -2777,6 +2948,14 @@ static void handle_event(App *a, SDL_Event *ev) {
                 }
             }
             request_frame(a);
+        } else if (a->modal == MODAL_SYNC_URL) {
+            size_t used = strlen(a->sync_url_edit);
+            size_t add = strlen(ev->text.text);
+            if (used + add < sizeof(a->sync_url_edit) - 1) {
+                memcpy(a->sync_url_edit + used, ev->text.text, add);
+                a->sync_url_edit[used + add] = 0;
+                request_frame(a);
+            }
         } else if (a->modal == MODAL_NONE && a->mode == MODE_READER && a->notes_active) {
             notes_insert(a, ev->text.text, strlen(ev->text.text));
         } else if (a->modal == MODAL_NONE && a->mode == MODE_LIBRARY && a->search_active) {
@@ -2952,6 +3131,8 @@ static int do_snapshot(App *a, const char *state, int theme, int page, int book,
             snprintf(a->goto_buf, sizeof a->goto_buf, "42");
         } else if (!strcmp(state, "power")) {
             modal_confirm_power(a);
+        } else if (!strcmp(state, "settings")) {
+            open_settings(a);
         }
     }
     a->need_redraw = 1;
@@ -3040,6 +3221,7 @@ int main(int argc, char **argv) {
     {
         struct stat ust;
         if (stat(IMPORT_STAMP, &ust) == 0) app.usb_stamp = ust.st_mtime;
+        if (stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
     }
     request_frame(&app);
     int first_frame = 1;
@@ -3063,11 +3245,16 @@ int main(int argc, char **argv) {
             app.usb_stamp = ust.st_mtime;
             app.usb_pending = 1;
         }
+        if (stat(BOOKS_DIR, &ust) == 0 && ust.st_mtime != app.books_stamp) {
+            app.books_stamp = ust.st_mtime;
+            app.usb_pending = 1;
+        }
         if (app.usb_pending && app.modal == MODAL_NONE && app.mode == MODE_LIBRARY) {
             char keep_id[65] = "";
             if (app.nfiltered > 0 && app.sel >= 0 && app.sel < app.nfiltered)
                 snprintf(keep_id, sizeof keep_id, "%s", app.books[app.filtered[app.sel]].id);
             rescan_library(&app, keep_id[0] ? keep_id : app.last_id);
+            if (stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
             app.usb_pending = 0;
             show_osd(&app, "Biblioteca actualizada: %d libros", app.nbooks);
             request_frame(&app);

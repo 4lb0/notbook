@@ -1,7 +1,8 @@
 #!/bin/sh
 # Utilidades WiFi (b43) para el selector W del lector:
-#   notbook-wifi scan  -> prende WiFi, escanea y lista SSIDs por señal
-#   notbook-wifi off   -> descarga b43 y bloquea WiFi por rfkill
+#   notbook-wifi scan    -> prende WiFi, escanea y lista SSIDs por señal
+#   notbook-wifi connect -> conecta con redes guardadas, DHCP y verifica IP
+#   notbook-wifi off     -> bloquea la radio por rfkill y apaga LED
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 IFACE=""
 
@@ -29,6 +30,7 @@ wifi_up() {
 }
 
 wifi_down() {
+  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then
     killall wpa_supplicant 2>/dev/null || true
@@ -87,8 +89,76 @@ scan() {
   rm -f "$raw"
 }
 
+
+connect() {
+  wifi_up || { echo "sin interfaz WiFi"; return 1; }
+  killall wpa_supplicant 2>/dev/null || true
+  killall udhcpc 2>/dev/null || true
+  sleep 0.3
+  {
+    echo "ctrl_interface=/run/wpa_supplicant"
+    echo "country=AR"
+    echo "update_config=0"
+  } > /tmp/wpa.conf
+  SEEN=""
+  COUNT=0
+  addnet() {
+    s=$1; k=$2
+    [ -n "$s" ] || return 0
+    case "$SEEN" in *"|$s|"*) return 0 ;; esac
+    SEEN="$SEEN|$s|"
+    {
+      echo "network={"
+      echo "  ssid=\"$s\""
+      if [ -n "$k" ]; then echo "  psk=\"$k\""; else echo "  key_mgmt=NONE"; fi
+      echo "}"
+    } >> /tmp/wpa.conf
+    COUNT=$((COUNT + 1))
+  }
+  f=/run/notbook/wifi.tsv
+  [ -r "$f" ] || { echo "sin redes guardadas"; return 1; }
+  while IFS="$(printf '\t')" read -r ssid psk; do
+    [ -n "$ssid" ] || continue
+    addnet "$ssid" "$psk"
+  done < "$f"
+  [ "$COUNT" -gt 0 ] || { echo "sin redes guardadas"; return 1; }
+  echo "probando $COUNT red(es) guardadas..."
+  wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf -D nl80211,wext 2>/dev/null || \
+    wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf 2>/dev/null || true
+  i=0
+  connected=0
+  while [ "$i" -lt 60 ]; do
+    if command -v wpa_cli >/dev/null 2>&1 && \
+       wpa_cli -i "$IFACE" status 2>/dev/null | grep -q 'wpa_state=COMPLETED'; then
+      connected=1; break
+    fi
+    if command -v iw >/dev/null 2>&1 && \
+       iw dev "$IFACE" link 2>/dev/null | grep -q 'Connected to'; then
+      connected=1; break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  if [ "$connected" != 1 ]; then
+    echo "no se pudo asociar a ninguna red guardada"
+    return 1
+  fi
+  udhcpc -i "$IFACE" -n -q -t 10 -T 3 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+  ipv4=$(ip -4 addr show dev "$IFACE" 2>/dev/null | awk '/inet / {print $2; exit}')
+  if [ -z "$ipv4" ]; then
+    echo "asociado pero sin IP (DHCP falló)"
+    return 1
+  fi
+  ssid=$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+  /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
+  echo "OK: conectado ${ssid:+a $ssid }IP $ipv4"
+  return 0
+}
+
 case "${1:-}" in
   scan) scan ;;
+  connect) connect ;;
   off) wifi_down ;;
-  *) echo "uso: $0 scan|off" >&2; exit 1 ;;
+  *) echo "uso: $0 scan|connect|off" >&2; exit 1 ;;
 esac
+

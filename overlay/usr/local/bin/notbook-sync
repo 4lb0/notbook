@@ -7,13 +7,36 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CFG=/etc/notbook/sync.conf
 [ -r "$CFG" ] && . "$CFG"
-URL=${SYNC_URL:-rsync://10.0.2.2:8730/ebooks/}
+URL=""
+if [ -r /run/notbook/sync_url ]; then
+  URL=$(tr -d '\r\n' < /run/notbook/sync_url 2>/dev/null)
+fi
+[ -n "$URL" ] || URL=${SYNC_URL:-rsync://10.0.2.2:8730/ebooks/}
 WIFI_SSID=${WIFI_SSID:-}
 WIFI_PSK=${WIFI_PSK:-}
 WIFI_IFACE=${WIFI_IFACE:-}
 IFACE=""
 
 log() { echo "sync: $*"; }
+
+ac_online() {
+  for p in /sys/class/power_supply/*; do
+    [ -r "$p/type" ] || continue
+    ty=$(cat "$p/type" 2>/dev/null)
+    base=${p##*/}
+    case "$ty:$base" in
+      Mains:*|AC*:*|ADP*:*|ACAD*:*) ;;
+      *) continue ;;
+    esac
+    if [ "$(cat "$p/online" 2>/dev/null)" = "1" ]; then return 0; fi
+  done
+  for p in /sys/class/power_supply/BAT*; do
+    [ -r "$p/status" ] || continue
+    st=$(cat "$p/status" 2>/dev/null)
+    case "$st" in Charging|Full) return 0 ;; esac
+  done
+  return 1
+}
 
 find_iface() {
   if [ -n "$WIFI_IFACE" ] && [ -e "/sys/class/net/$WIFI_IFACE" ]; then
@@ -60,6 +83,9 @@ wifi_on() {
   done
   [ -n "$IFACE" ] || { log "no apareció interfaz WiFi"; return 1; }
   ip link set "$IFACE" up 2>/dev/null || true
+  killall wpa_supplicant 2>/dev/null || true
+  killall udhcpc 2>/dev/null || true
+  sleep 0.3
 
   {
     echo "ctrl_interface=/run/wpa_supplicant"
@@ -106,6 +132,7 @@ wifi_on() {
 }
 
 wifi_off() {
+  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then
     killall udhcpc 2>/dev/null || true
@@ -169,5 +196,12 @@ else
   log "error rsync ($rc)"
 fi
 
-[ "$WIFI_USED" = 1 ] && wifi_off
+if [ "$WIFI_USED" = 1 ]; then
+  if ac_online; then
+    /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
+    log "equipo enchufado: dejo WiFi conectado (rsync externo en puerto 8730)"
+  else
+    wifi_off
+  fi
+fi
 exit "$rc"
