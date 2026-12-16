@@ -33,7 +33,14 @@
 
 #define WIN_W 1024
 #define WIN_H 600
-#define NOTBOOK_VERSION "0.3"
+#ifdef NOTBOOK_DEBUG_BUILD
+#define NOTBOOK_VERSION "0.4d"
+#else
+#define NOTBOOK_VERSION "0.4"
+#endif
+#ifndef NOTBOOK_BUILD_ID
+#define NOTBOOK_BUILD_ID "dev"
+#endif
 
 /* Barra lateral derecha: estado + atajos */
 #define SIDEBAR_W 132
@@ -3252,8 +3259,9 @@ static void draw_sidebar(App *a) {
     for (int i = 0; i < nkeys; i++) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
     }
-    fill_round_rect(a->ren, x + 14, 548, w - 28, 1, 0, t->border, 255);
-    draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 558, 0, 1);
+    fill_round_rect(a->ren, x + 14, 538, w - 28, 1, 0, t->border, 255);
+    draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 544, 0, 1);
+    draw_text(a, a->f_tiny, NOTBOOK_BUILD_ID, t->muted, cx, 558, 0, 1);
 }
 
 static int sidebar_cache_matches(App *a) {
@@ -3846,6 +3854,7 @@ int main(int argc, char **argv) {
     }
 
     rescan_library(&app, app.last_id);
+    logmsg("notbook %s (%s)", NOTBOOK_VERSION, NOTBOOK_BUILD_ID);
     {
         int nsq = 0;
         for (int i = 0; i < app.nbooks; i++)

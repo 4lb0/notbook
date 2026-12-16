@@ -173,7 +173,16 @@ connect() {
 case "${1:-}" in
   scan) scan ;;
   connect) connect ;;
-  off) wifi_down ;;
+  off)
+    # En ISO debug/desarrollo la WiFi nunca se apaga.
+    if [ -e /etc/notbook/debug-mode ]; then
+      mkdir -p /run/notbook
+      touch "$WANTED" /run/notbook/wifi_keep
+      echo "debug: WiFi permanece encendido"
+    else
+      wifi_down
+    fi
+    ;;
   *) echo "uso: $0 scan|connect|off" >&2; exit 1 ;;
 esac
 

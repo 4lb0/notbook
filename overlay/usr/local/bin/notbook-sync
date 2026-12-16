@@ -143,6 +143,12 @@ wifi_on() {
 }
 
 wifi_off() {
+  # En ISO debug/desarrollo la WiFi nunca se apaga.
+  if [ -e /etc/notbook/debug-mode ]; then
+    mkdir -p /run/notbook
+    touch "$WANTED" /run/notbook/wifi_keep
+    return 0
+  fi
   rm -f "$WANTED"
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true

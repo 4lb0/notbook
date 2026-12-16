@@ -1,4 +1,4 @@
-# notbook 0.3
+# notbook 0.4
 
 Lector de EPUB minimalista para la HP Mini (Atom N270, 2 GB RAM, pantalla 1024×600, HDD), pensado para leer sin distracciones y con teclado únicamente (sin mouse ni cursor).
 
@@ -150,13 +150,17 @@ make clean         # limpia ISO, data.img, logs y capturas de out/
 
 ### ISO de depuración / desarrollo (`make iso-debug`)
 
-Genera `out/notbook-x86-debug.iso` (separada de la ISO de producción) con
-`openssh-server`, un servicio OpenRC propio y la clave pública de esta máquina
-(`~/.ssh/id_ed25519.pub`) en `/root/.ssh/authorized_keys`. Al arrancar levanta
-Ethernet por DHCP y, si no hay IP, intenta conectarse con las redes WiFi
-guardadas; inicia `sshd` en el puerto 22 (root sólo por clave pública, sin
-password) y registra el estado en `/var/log/notbook-debug-net.log`. Sirve para
-validar hardware real por SSH; no se incluye en la ISO normal.
+Genera `out/notbook-x86-debug.iso` (separada de la ISO de producción, versión
+visible `notbook 0.4d` + build id) con `openssh-server`, un servicio OpenRC
+propio y la clave pública de esta máquina (`~/.ssh/id_ed25519.pub`) en
+`/root/.ssh/authorized_keys`. Si existe el archivo local `localwifi` (línea 1 =
+SSID, línea 2 = contraseña), se incluye SÓLO en esta ISO debug en
+`/etc/notbook/debug-wifi.tsv` (modo 600) y se usa automáticamente al arrancar.
+En modo debug la WiFi nunca se apaga automáticamente (ni por `notbook-wifi-off`
+ni por sync/apagado). Al arrancar levanta Ethernet por DHCP, intenta conectar
+WiFi local/guardada, inicia `sshd` en el puerto 22 (root sólo por clave pública,
+sin password) y registra el estado en `/var/log/notbook-debug-net.log`. Sirve
+para validar hardware real por SSH; no se incluye en la ISO normal.
 
 Variables útiles:
 

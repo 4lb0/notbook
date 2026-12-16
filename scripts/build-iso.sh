@@ -78,6 +78,25 @@ if [ "$DEBUG_SSH" = 1 ]; then
   # root con password deshabilitada por '*' (no bloqueada para pubkey)
   sed -i 's/^root:[^:]*:/root:*:/' "$R/etc/shadow"
   in_root ssh-keygen -A >/dev/null 2>&1 || true
+  # Modo debug: la WiFi nunca se apaga automáticamente
+  mkdir -p "$R/etc/notbook"
+  : > "$R/etc/notbook/debug-mode"
+  # Credenciales locales de WiFi (localwifi: línea 1 SSID, línea 2 PSK),
+  # sólo en la ISO debug; nunca se imprime la contraseña en el log.
+  if [ -f "$LIVE/localwifi" ]; then
+    ssid=$(sed -n '1p' "$LIVE/localwifi" | tr -d '\r')
+    psk=$(sed -n '2p' "$LIVE/localwifi" | tr -d '\r')
+    if [ -n "$ssid" ]; then
+      printf '%s\t%s\n' "$ssid" "$psk" > "$R/etc/notbook/debug-wifi.tsv"
+      chmod 600 "$R/etc/notbook/debug-wifi.tsv"
+      echo "localwifi incluido en ISO debug"
+    else
+      warn "localwifi vacío (sin SSID)"
+    fi
+  else
+    warn "falta $LIVE/localwifi; ISO debug sin red WiFi local"
+  fi
+  chmod 755 "$R"/usr/local/bin/*
 fi
 
 say "Incluyendo libros en el live (/data/books)"
@@ -105,8 +124,12 @@ for s in mount-ro killprocs savecache; do svc $s shutdown; done
 say "Compilando lector (MuPDF + SDL2) y evmon"
 mkdir -p /work/build
 cp "$LIVE"/src/*.c "$LIVE"/src/*.h /work/build/
+BUILD_ID=$(date -u +%y%m%d-%H%M)
+echo "build id: $BUILD_ID"
+BUILD_FLAGS=""
+if [ "$DEBUG_SSH" = 1 ]; then BUILD_FLAGS="-DNOTBOOK_DEBUG_BUILD"; fi
 ( cd /work/build
-  cc -O2 -Wall -o notbook main.c sha256.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
+  cc -O2 -Wall $BUILD_FLAGS -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
   cc -O2 -Wall -o evmon evmon.c
   cc -O2 -Wall -o seed seed.c sha256.c $(pkg-config --cflags --libs mupdf) -lm
 )

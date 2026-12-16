@@ -617,3 +617,23 @@ QEMU TCG timings were not used as performance evidence.
 - Production: `out/notbook-x86.iso` (no SSH/debug scripts).
 - Debug/development: `out/notbook-x86-debug.iso` (`make iso-debug`, automatic
   network + root `sshd` with this Mac's public key).
+
+
+## Version/build identification on every ISO
+
+Starting with version 0.4, every ISO shows `notbook 0.4` plus a UTC build ID
+`YYMMDD-HHMM` generated at compile time (`scripts/build-iso.sh`, define
+`NOTBOOK_BUILD_ID`) in the sidebar. It is also logged as
+`notbook 0.4 (<build-id>)` in `/var/log/notbook.log`, so the booted ISO is
+always identifiable even when semantic versions match.
+
+
+## Final version/debug-ISO adjustments
+
+- Production version: `notbook 0.4` + UTC build ID.
+- Debug ISO version: `notbook 0.4d` + UTC build ID (`NOTBOOK_DEBUG_BUILD`).
+- `localwifi` (two lines: SSID, PSK) is included only in the debug ISO as
+  `/etc/notbook/debug-wifi.tsv` (mode 600); `notbook-debug-net` prepends it to
+  `/run/notbook/wifi.tsv` for automatic connection. In debug mode WiFi is never
+  turned off (`/etc/notbook/debug-mode`, overridden `notbook-wifi-off`,
+  `notbook-wifi off` and `notbook-sync` keep the radio on).

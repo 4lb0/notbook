@@ -715,3 +715,23 @@ funcionalidad/rutas/KMSDRM/SSH.
 - Producción: `out/notbook-x86.iso` (sin SSH ni scripts de depuración).
 - Depuración/desarrollo: `out/notbook-x86-debug.iso` (`make iso-debug`, con
   red automática + `sshd` root por clave pública de esta Mac).
+
+
+## Identificación de versión/build en cada ISO
+
+A partir de la versión 0.4, cada ISO muestra en la barra lateral
+`notbook 0.4` y debajo el identificador de build UTC `YYMMDD-HHMM` generado al
+compilar (`scripts/build-iso.sh`, define `NOTBOOK_BUILD_ID`). También se
+registra `notbook 0.4 (<build-id>)` en `/var/log/notbook.log`. Así se distingue
+qué ISO está booteada aunque compartan versión semántica.
+
+
+## Ajustes finales de versión/ISO debug
+
+- Versión de producción: `notbook 0.4` + build id UTC.
+- Versión de la ISO debug: `notbook 0.4d` + build id UTC (`NOTBOOK_DEBUG_BUILD`).
+- `localwifi` (2 líneas: SSID, PSK) se incluye sólo en la ISO debug como
+  `/etc/notbook/debug-wifi.tsv` (modo 600) y `notbook-debug-net` lo antepone a
+  `/run/notbook/wifi.tsv` para conectar automáticamente. En modo debug la WiFi
+  nunca se apaga (`/etc/notbook/debug-mode`, `notbook-wifi-off` override,
+  `notbook-wifi off` y `notbook-sync` no apagan la radio).

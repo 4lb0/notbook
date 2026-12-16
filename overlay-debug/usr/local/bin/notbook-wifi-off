@@ -1,0 +1,5 @@
+#!/bin/sh
+# Modo debug/desarrollo: la WiFi nunca se apaga automáticamente al arrancar.
+mkdir -p /run/notbook
+touch /run/notbook/wifi_keep /run/notbook/wifi_wanted
+exit 0
