@@ -1,0 +1,33 @@
+#!/bin/sh
+# Arranca/para Samba (smbd + nmbd) para compartir /data/books en la red.
+# Usuario: notbook  Contraseña: notbook
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CONF=/etc/notbook/smb.conf
+STATE=/run/notbook/samba
+
+start() {
+  mkdir -p "$STATE/cache" "$STATE/lock" "$STATE/ncalrpc" /run/notbook /data/books
+  chmod 700 "$STATE"
+  if [ -f /run/notbook/smbd.pid ] && kill -0 "$(cat /run/notbook/smbd.pid 2>/dev/null)" 2>/dev/null; then
+    return 0
+  fi
+  # Crear/actualizar el usuario samba notbook/notbook en cada arranque
+  printf 'notbook\nnotbook\n' | smbpasswd -c "$CONF" -s -a notbook >/dev/null 2>&1 || true
+  smbd -D -s "$CONF" >/dev/null 2>&1 || true
+  nmbd -D -s "$CONF" >/dev/null 2>&1 || true
+  return 0
+}
+stop() {
+  for p in /run/notbook/smbd.pid /run/notbook/nmbd.pid; do
+    if [ -f "$p" ]; then
+      kill "$(cat "$p" 2>/dev/null)" 2>/dev/null || true
+      rm -f "$p"
+    fi
+  done
+  return 0
+}
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  *) echo "uso: $0 start|stop" >&2; exit 1 ;;
+esac

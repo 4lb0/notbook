@@ -11,6 +11,11 @@ util-linux
 e2fsprogs
 rsync
 syslinux
+samba-server
+samba-common-tools
+plymouth
+plymouth-drm
+plymouth-openrc-plugin
 hdparm
 wpa_supplicant
 iw

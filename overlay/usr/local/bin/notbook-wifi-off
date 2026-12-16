@@ -6,6 +6,7 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
+/usr/local/bin/notbook-smbd stop 2>/dev/null || true
 
 leds_off() {
   for led in /sys/class/leds/*; do

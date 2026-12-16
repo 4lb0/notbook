@@ -7,6 +7,10 @@ export SDL_VIDEODRIVER=kmsdrm
 export SDL_VIDEO_KMSDRM_DEVICE=/dev/dri/card0
 export LANG=C.UTF-8
 
+# Liberar DRM/consola del splash antes de lanzar app o instalador
+/usr/bin/plymouth --quit >/dev/null 2>&1 || true
+sleep 0.3
+
 # Opción "Instalar" del menú de arranque del live
 if grep -q 'notbook.install=1' /proc/cmdline 2>/dev/null; then
   exec /usr/local/bin/notbook-install

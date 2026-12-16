@@ -133,6 +133,7 @@ wifi_on() {
 
 wifi_off() {
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
+  /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then
     killall udhcpc 2>/dev/null || true
@@ -199,6 +200,7 @@ fi
 if [ "$WIFI_USED" = 1 ]; then
   if ac_online; then
     /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
+    /usr/local/bin/notbook-smbd start 2>/dev/null || true
     log "equipo enchufado: dejo WiFi conectado (rsync externo en puerto 8730)"
   else
     wifi_off

@@ -1548,8 +1548,8 @@ static void wifi_connect_saved(App *a) {
         char body[512];
         if (a->net_ip[0])
             snprintf(body, sizeof body,
-                     "Conectado a «%s» · IP %s\nWiFi encendido · rsync externo: rsync://%s:8730/books/",
-                     ssid, a->net_ip, a->net_ip);
+                     "Conectado a «%s» · IP %s\nWiFi encendido · rsync://%s:8730/books/ · SMB \\\\%s\\books",
+                     ssid, a->net_ip, a->net_ip, a->net_ip);
         else
             snprintf(body, sizeof body,
                      "Conectado a «%s». WiFi encendido (sin IP visible todavía).", ssid);

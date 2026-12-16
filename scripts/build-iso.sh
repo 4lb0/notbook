@@ -46,6 +46,12 @@ echo notbook > "$R/etc/hostname"
 : > "$R/etc/fstab"
 mkdir -p "$R"/{data,proc,sys,dev,run,root,mnt/live/media,mnt/live/ro,mnt/live/rw,var/log}
 in_root passwd -l root >/dev/null 2>&1 || true
+in_root adduser -D -H -s /sbin/nologin notbook >/dev/null 2>&1 || true
+if [ -f "$R/etc/rc.conf" ]; then
+  sed -i 's/^#*rc_interactive=.*/rc_interactive="NO"/' "$R/etc/rc.conf"
+else
+  echo 'rc_interactive="NO"' > "$R/etc/rc.conf"
+fi
 
 say "Overlay"
 cp -a "$LIVE/overlay/." "$R/"
@@ -67,7 +73,7 @@ else
 fi
 
 say "Servicios OpenRC"
-for s in devfs dmesg udev udev-trigger udev-settle; do svc $s sysinit; done
+for s in devfs dmesg udev udev-trigger udev-settle notbook-splash; do svc $s sysinit; done
 for s in modules sysctl hostname bootmisc seedrng localmount; do svc $s boot; done
 for s in notbook-data notbook-evmon; do svc $s default; done
 for s in mount-ro killprocs savecache; do svc $s shutdown; done

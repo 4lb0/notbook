@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=notbook
+Description=notbook sepia splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/notbook
+ScriptFile=/usr/share/plymouth/themes/notbook/notbook.script
