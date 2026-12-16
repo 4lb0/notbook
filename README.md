@@ -173,12 +173,12 @@ Se pueden sobreescribir `ISO=...` y `DATA=...` para usar otras imágenes. En hea
    - Detecta el disco interno no removible (descarta USB y el medio de arranque).
    - Pide escribir `SI` para confirmar (o `--yes` / `notbook.install=force`).
    - Reparticiona con `sfdisk` en DOS: partición 1 de 1 GB (`notbook-boot`, ext4, `extlinux` + `/boot/vmlinuz`, `/boot/initramfs`, `/live/rootfs.squashfs`, `extlinux.conf`) y partición 2 con el resto (`notbook-data`, ext4, `books/` y `state/`).
-   - La biblioteca queda **vacía** (no copia EPUBs del live): crea `books/` vacío y copia la caché inicial de índice/portadas, además de `wifi.tsv`/`settings.json` si ya existían en `/run/notbook`.
+   - Copia los EPUB del live a `/data/books` y la caché inicial de índice/portadas, además de `wifi.tsv`/`settings.json` si ya existían en `/run/notbook`.
 3. Al terminar, sacar el pendrive/ISO y reiniciar.
 
 > La instalación **borra todo** el disco interno elegido.
 
-Al arrancar una instalación sin libros, la app levanta WiFi automáticamente: si hay redes guardadas intenta conectar y sincronizar (`S`), y si no hay ninguna configurada abre el selector de redes (`W`). También importa EPUBs desde pendrives USB: al arrancar (`notbook-data-mount` llama a `notbook-import-usb`) y en caliente por regla udev (`99-notbook-usb.rules`); soporta particiones vfat/ext4/etc. y el pendrive live de notbook montando su `rootfs.squashfs` y copiando `/data/books/*.epub`.
+Si una instalación queda sin libros (p. ej. datos borrados), la app levanta WiFi automáticamente: con redes guardadas intenta conectar y sincronizar, y sin ninguna configurada abre el selector de redes (`W`). Además importa EPUBs desde pendrives USB: al arrancar (`notbook-data-mount` llama a `notbook-import-usb`) y en caliente por regla udev (`99-notbook-usb.rules`); soporta particiones vfat/ext4/etc. y el pendrive live de notbook montando su `rootfs.squashfs` y copiando `/data/books/*.epub`.
 
 ## Uso y atajos de teclado
 
