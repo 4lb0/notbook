@@ -59,7 +59,7 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
 
 - Arranque BIOS desde el pendrive live con pantalla KMSDRM 1024×600 y teclado funcionando.
 - Biblioteca, lector, temas y barra de estado con batería %
-- Diálogo y apagado funcionando (`Q` → `Enter`); al quitar el pendrive tras la carga inicial la experiencia mejora notablemente (rootfs en caché de RAM).
+- Diálogo y apagado funcionando (`Q` → `Enter` (en el diálogo: `S` suspende)); al quitar el pendrive tras la carga inicial la experiencia mejora notablemente (rootfs en caché de RAM).
 - La falla intermitente de pantalla (ruido/líneas) es un problema físico del flex/panel de esa unidad, no de software.
 
 ## Arquitectura

@@ -1916,7 +1916,7 @@ static void adjust_brightness(App *a, int delta) {
 static void modal_confirm_power(App *a) {
     snprintf(a->modal_title, sizeof a->modal_title, "¿Apagar la netbook?");
     snprintf(a->modal_body, sizeof a->modal_body, "Se guarda la página actual y se apaga el equipo.");
-    snprintf(a->modal_hint, sizeof a->modal_hint, "Enter = Apagar      Q = Suspender      Esc = Cancelar");
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Enter = Apagar      S = Suspender      Esc = Cancelar");
     a->modal = MODAL_CONFIRM_POWER;
     a->need_redraw = 1;
 }
@@ -2720,7 +2720,7 @@ static void handle_key(App *a, SDL_Keycode k) {
         if (a->modal == MODAL_CONFIRM_POWER) {
             if (is_enter(k) || k == SDLK_y) {
                 do_poweroff(a);
-            } else if (k == SDLK_q) {
+            } else if (k == SDLK_s) {
                 a->modal = MODAL_NONE;
                 suspend_now(a, "Suspensión manual");
             } else if (k == SDLK_ESCAPE || k == SDLK_n) {
