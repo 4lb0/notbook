@@ -279,7 +279,7 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 - `notbook-wifi-off` carga `b43` al arrancar, bloquea la radio por `rfkill` y apaga el LED azul. El módulo **queda cargado** (con la radio bloqueada): en la HP Mini, descargarlo (`rmmod b43`) hace que el LED azul vuelva a prenderse. La interfaz se considera apagada según `rfkill`.
 - Conexión con `wpa_supplicant` + `udhcpc`.
 - Redes guardadas por la app en `/run/notbook/wifi.tsv` (SSID + PSK, persistido a `/data/state/wifi.tsv`); al sincronizar se prueban automáticamente. `WIFI_SSID`/`WIFI_PSK` en `/etc/notbook/sync.conf` son un fallback opcional.
-- Al guardar una red con `W`, la app corre `notbook-wifi connect`, verifica asociación + IP y muestra si conectó; si conecta, **deja el WiFi encendido**. Después de sincronizar (`S`), si el equipo está enchufado (AC/cargando) también deja el WiFi conectado; con batería lo apaga.
+- Al guardar una red con `W`, la app corre `notbook-wifi connect`, verifica asociación + IP y muestra si conectó; si conecta, **deja el WiFi encendido**. Para apagarlo manualmente: `W` y elegir **Apagar WiFi** al final de la lista (o `W` + `Esc` si estaba apagado antes de abrir el selector). Después de sincronizar (`S`), si el equipo está enchufado (AC/cargando) también deja el WiFi conectado; con batería lo apaga.
 - La barra lateral muestra la **IP de red** del equipo cuando hay WiFi/conexión, y los diálogos de WiFi/sync muestran la IP y la URL de rsync externo.
 - **rsync desde afuera**: el notbook levanta un rsync daemon propio en el puerto `8730` (`/etc/notbook/rsyncd.conf`, módulo `/books` -> `/data/books`) cuando el WiFi queda conectado. Desde la Mac:
   ```sh

@@ -229,6 +229,7 @@ typedef struct {
     int wifi_sel;
     char wifi_pending_ssid[65];
     char wifi_pass[65];
+    int wifi_was_active;
 } App;
 
 static volatile sig_atomic_t g_quit = 0;
@@ -1470,6 +1471,7 @@ static void show_notice(App *a, const char *title, const char *body) {
 }
 
 static void wifi_scan_and_show(App *a) {
+    a->wifi_was_active = wifi_is_active();
     snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
     snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
@@ -1504,9 +1506,11 @@ static void wifi_scan_and_show(App *a) {
     }
     update_power_state(a, 1);
     if (a->nwifi_scan == 0) {
-        char oc[256];
-        snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
-        if (system(oc) != -1) { /* apagar WiFi tras escaneo fallido */ }
+        if (!a->wifi_was_active) {
+            char oc[256];
+            snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
+            if (system(oc) != -1) { /* apagar WiFi tras escaneo fallido */ }
+        }
         update_power_state(a, 1);
         show_notice(a, "Redes WiFi",
                     "No se encontraron redes. Verificá que el WiFi esté disponible y reintentá con W.");
@@ -1517,9 +1521,11 @@ static void wifi_scan_and_show(App *a) {
 }
 
 static void wifi_modal_close(App *a, int save_and_connect_hint) {
-    char cmd[256];
-    snprintf(cmd, sizeof cmd, "%s off >/dev/null 2>&1", WIFI_BIN);
-    if (system(cmd) != -1) { /* apagar WiFi al cerrar el selector */ }
+    if (!a->wifi_was_active) {
+        char cmd[256];
+        snprintf(cmd, sizeof cmd, "%s off >/dev/null 2>&1", WIFI_BIN);
+        if (system(cmd) != -1) { /* apagar WiFi al cerrar si estaba apagada antes */ }
+    }
     a->modal = MODAL_NONE;
     update_power_state(a, 1);
     if (save_and_connect_hint) {
@@ -2037,7 +2043,9 @@ static void draw_modal(App *a) {
     SDL_RenderFillRect(a->ren, &full);
 
     if (a->modal == MODAL_WIFI_LIST) {
-        int w = 640, h = 150 + a->nwifi_scan * 38;
+        int extra = (a->wifi_was_active && a->wifi_up) ? 1 : 0;
+        int rows = a->nwifi_scan + extra;
+        int w = 640, h = 150 + rows * 38;
         if (h > 540) h = 540;
         int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
         fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
@@ -2057,6 +2065,15 @@ static void draw_modal(App *a) {
             if (wifi_saved_index(a, a->wifi_scan[i]) >= 0)
                 draw_text(a, a->f_small, "guardada", t->accent,
                           x + w - 40, ry + 8, 110, 2);
+        }
+        if (extra) {
+            int i = a->nwifi_scan;
+            int ry = row_y + i * 38;
+            int selected = i == a->wifi_sel;
+            if (selected)
+                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+            draw_text(a, selected ? a->f_ui_b : a->f_ui, "Apagar WiFi",
+                      t->accent, x + 42, ry + 5, w - 190, 0);
         }
         draw_text(a, a->f_small, "↑↓ Elegir   Enter Aceptar   Esc Cancelar",
                   t->accent, x + w / 2, y + h - 36, w - 60, 1);
@@ -2737,10 +2754,21 @@ static void handle_key(App *a, SDL_Keycode k) {
                 if (a->wifi_sel > 0) a->wifi_sel--;
                 request_frame(a);
             } else if (k == SDLK_DOWN) {
-                if (a->wifi_sel < a->nwifi_scan - 1) a->wifi_sel++;
+                int maxsel = a->nwifi_scan - 1 + ((a->wifi_was_active && a->wifi_up) ? 1 : 0);
+                if (a->wifi_sel < maxsel) a->wifi_sel++;
                 request_frame(a);
             } else if (is_enter(k)) {
-                if (a->nwifi_scan > 0) {
+                int extra = (a->wifi_was_active && a->wifi_up) ? 1 : 0;
+                if (extra && a->wifi_sel == a->nwifi_scan) {
+                    char oc[256];
+                    snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
+                    if (system(oc) != -1) { /* apagar WiFi a pedido */ }
+                    a->modal = MODAL_NONE;
+                    a->wifi_was_active = 0;
+                    update_power_state(a, 1);
+                    show_osd(a, "WiFi apagado");
+                    request_frame(a);
+                } else if (a->nwifi_scan > 0) {
                     snprintf(a->wifi_pending_ssid, sizeof a->wifi_pending_ssid,
                              "%s", a->wifi_scan[a->wifi_sel]);
                     a->wifi_pass[0] = 0;
@@ -3101,6 +3129,7 @@ static int do_snapshot(App *a, const char *state, int theme, int page, int book,
         snprintf(a->saved_wifi[0].ssid, sizeof a->saved_wifi[0].ssid, "Casa");
         a->saved_wifi[0].psk[0] = 0;
         a->wifi_up = 1;
+        a->wifi_was_active = 1;
         a->modal = MODAL_WIFI_LIST;
     } else if (!strcmp(state, "library")) {
         if (a->nfiltered > 0) a->sel = 0;
