@@ -89,6 +89,7 @@ mount "$P2" /mnt/install-data || die "no pude montar $P2"
 
 say "Copiando sistema (kernel, initramfs y squashfs)"
 mkdir -p /mnt/install-boot/boot /mnt/install-boot/live
+printf 'hdd\n' > /mnt/install-boot/live/media.id
 cp -a /mnt/live/media/boot/vmlinuz /mnt/install-boot/boot/vmlinuz || die "copiar vmlinuz"
 cp -a /mnt/live/media/boot/initramfs /mnt/install-boot/boot/initramfs || die "copiar initramfs"
 cp -a /mnt/live/media/live/rootfs.squashfs /mnt/install-boot/live/rootfs.squashfs || die "copiar rootfs"
@@ -101,10 +102,10 @@ TIMEOUT 20
 PROMPT 0
 LABEL notbook
   KERNEL /boot/vmlinuz
-  APPEND initrd=/boot/initramfs quiet nowatchdog mitigations=off console=ttyS0,115200 console=tty1
+  APPEND initrd=/boot/initramfs live_media=hdd quiet nowatchdog mitigations=off console=ttyS0,115200 console=tty1
 LABEL debug
   KERNEL /boot/vmlinuz
-  APPEND initrd=/boot/initramfs nowatchdog mitigations=off console=ttyS0,115200
+  APPEND initrd=/boot/initramfs live_media=hdd nowatchdog mitigations=off console=ttyS0,115200
 EOF
 extlinux --install /mnt/install-boot >/dev/null 2>&1 || die "extlinux --install"
 dd if=/usr/share/syslinux/mbr.bin of="$TARGET" bs=440 count=1 conv=notrunc 2>/dev/null || die "escribir MBR"

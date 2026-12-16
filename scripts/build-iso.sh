@@ -102,6 +102,7 @@ KVER=$(ls "$R/lib/modules" | head -1)
 cp "$LIVE/initramfs/init" "$R/tmp/notbook-init"
 in_root mkinitfs -q -i /tmp/notbook-init -F "base ata scsi usb cdrom ext4 squashfs overlay nvme mmc virtio live" -o /tmp/initramfs "$KVER"
 mkdir -p "$ISO/boot/syslinux" "$ISO/live"
+printf 'iso\n' > "$ISO/live/media.id"
 cp "$R/tmp/initramfs" "$ISO/boot/initramfs"
 cp "$R/boot/vmlinuz-lts" "$ISO/boot/vmlinuz"
 

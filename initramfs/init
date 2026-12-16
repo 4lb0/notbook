@@ -15,6 +15,14 @@ fail() {
   exec sh
 }
 
+# Si el bootloader pasa live_media=<id>, sólo aceptar medios cuyo
+# /live/media.id coincida (evita montar el rootfs viejo del HDD interno
+# cuando arrancamos desde el USB live, y viceversa).
+WANT_MEDIA=
+for x in $(cat /proc/cmdline); do
+  case "$x" in live_media=*) WANT_MEDIA=${x#live_media=} ;; esac
+done
+
 find /sys -name modalias -type f -print0 2>/dev/null | xargs -0 sort -u 2>/dev/null | xargs modprobe -a 2>/dev/null
 for m in loop squashfs overlay isofs sr_mod sd_mod usb_storage uas ahci ata_piix ata_generic \
          nvme virtio_blk virtio_pci virtio_scsi vfat nls_cp437 nls_iso8859_1 ext4; do
@@ -25,7 +33,16 @@ find_media() {
   for dev in /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
     [ -b "$dev" ] || continue
     if mount -o ro -t iso9660 "$dev" /media 2>/dev/null || mount -o ro "$dev" /media 2>/dev/null; then
-      [ -f /media/live/rootfs.squashfs ] && return 0
+      if [ -f /media/live/rootfs.squashfs ]; then
+        if [ -z "$WANT_MEDIA" ]; then
+          return 0
+        fi
+        got=$(tr -d ' \r\n' < /media/live/media.id 2>/dev/null)
+        if [ "$got" = "$WANT_MEDIA" ]; then
+          return 0
+        fi
+        echo "live: salteando $dev (media.id='$got', esperaba '$WANT_MEDIA')"
+      fi
       umount /media 2>/dev/null
     fi
   done
