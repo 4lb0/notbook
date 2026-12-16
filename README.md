@@ -9,6 +9,20 @@ Lector de EPUB minimalista para la HP Mini (Atom N270, 2 GB RAM, pantalla 1024×
 
 
 
+## Capturas
+
+Splash de arranque (Plymouth):
+
+![Splash de notbook](assets/notbook-splash.png)
+
+Biblioteca:
+
+![Biblioteca de notbook](assets/preview-library.png)
+
+Lector:
+
+![Lector de notbook](assets/preview-reader.png)
+
 ## Estado y alcance
 
 ### v1 (implementado)
