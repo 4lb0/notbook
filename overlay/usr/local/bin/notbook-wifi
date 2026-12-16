@@ -58,6 +58,7 @@ wifi_down() {
 
 scan() {
   wifi_up || return 1
+  touch /run/notbook/wifi_keep
   raw=/tmp/notbook-wifi-scan.raw
   timeout 15 iw dev "$IFACE" scan 2>/dev/null > "$raw" || true
   if [ ! -s "$raw" ]; then

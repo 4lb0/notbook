@@ -1513,14 +1513,9 @@ static void wifi_scan_and_show(App *a) {
     }
     update_power_state(a, 1);
     if (a->nwifi_scan == 0) {
-        if (!a->wifi_was_active) {
-            char oc[256];
-            snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
-            if (system(oc) != -1) { /* apagar WiFi tras escaneo fallido */ }
-        }
         update_power_state(a, 1);
         show_notice(a, "Redes WiFi",
-                    "No se encontraron redes. Verificá que el WiFi esté disponible y reintentá con W.");
+                    "WiFi encendido, pero no se encontraron redes. Reintentá con W; para apagarlo usá W → Apagar WiFi.");
     } else {
         a->modal = MODAL_WIFI_LIST;
         a->need_redraw = 1;
@@ -1528,11 +1523,7 @@ static void wifi_scan_and_show(App *a) {
 }
 
 static void wifi_modal_close(App *a, int save_and_connect_hint) {
-    if (!a->wifi_was_active) {
-        char cmd[256];
-        snprintf(cmd, sizeof cmd, "%s off >/dev/null 2>&1", WIFI_BIN);
-        if (system(cmd) != -1) { /* apagar WiFi al cerrar si estaba apagada antes */ }
-    }
+    /* W enciende el WiFi y queda encendido; se apaga sólo con "Apagar WiFi". */
     a->modal = MODAL_NONE;
     update_power_state(a, 1);
     if (save_and_connect_hint) {
@@ -2016,7 +2007,7 @@ static void draw_modal(App *a) {
     SDL_RenderFillRect(a->ren, &full);
 
     if (a->modal == MODAL_WIFI_LIST) {
-        int extra = (a->wifi_was_active && a->wifi_up) ? 1 : 0;
+        int extra = a->wifi_up ? 1 : 0;
         int rows = a->nwifi_scan + extra;
         int w = 640, h = 150 + rows * 38;
         if (h > 540) h = 540;
@@ -2567,7 +2558,7 @@ static void draw_sidebar(App *a) {
     static const SideKey reader_keys[] = {
         { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
         { IC_LINE, "Interlineado", "L" }, { IC_SUN, "Brillo", "[ ]" },
-        { IC_THEME, "Tema", "T" },
+        { IC_THEME, "Tema", "T" }, { IC_WIFI, "WiFi", "W" },
         { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
         { IC_POWER, "Apagar", "Q" }
     };
@@ -2637,11 +2628,11 @@ static void handle_key(App *a, SDL_Keycode k) {
                 if (a->wifi_sel > 0) a->wifi_sel--;
                 request_frame(a);
             } else if (k == SDLK_DOWN) {
-                int maxsel = a->nwifi_scan - 1 + ((a->wifi_was_active && a->wifi_up) ? 1 : 0);
+                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0);
                 if (a->wifi_sel < maxsel) a->wifi_sel++;
                 request_frame(a);
             } else if (is_enter(k)) {
-                int extra = (a->wifi_was_active && a->wifi_up) ? 1 : 0;
+                int extra = a->wifi_up ? 1 : 0;
                 if (extra && a->wifi_sel == a->nwifi_scan) {
                     char oc[256];
                     snprintf(oc, sizeof oc, "%s off >/dev/null 2>&1", WIFI_BIN);
@@ -2806,6 +2797,8 @@ static void handle_key(App *a, SDL_Keycode k) {
         reader_prev(a);
     else if (k == SDLK_ESCAPE)
         reader_to_library(a);
+    else if (k == SDLK_w)
+        wifi_scan_and_show(a);
     else if (k == SDLK_g)
         open_goto_page(a);
     else if (k == SDLK_c)
