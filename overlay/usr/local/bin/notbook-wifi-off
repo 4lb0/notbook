@@ -5,6 +5,7 @@
 # HP Mini el LED vuelve a prenderse.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
+rm -f /run/notbook/wifi_keep
 /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
 /usr/local/bin/notbook-smbd stop 2>/dev/null || true
 

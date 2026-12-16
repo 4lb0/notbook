@@ -198,10 +198,10 @@ else
 fi
 
 if [ "$WIFI_USED" = 1 ]; then
-  if ac_online; then
+  if [ -e /run/notbook/wifi_keep ] || ac_online; then
     /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
     /usr/local/bin/notbook-smbd start 2>/dev/null || true
-    log "equipo enchufado: dejo WiFi conectado (rsync externo en puerto 8730)"
+    log "dejo WiFi conectado (rsync/Samba externos en puerto 8730)"
   else
     wifi_off
   fi

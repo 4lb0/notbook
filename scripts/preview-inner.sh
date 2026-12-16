@@ -2,7 +2,7 @@
 # Corre DENTRO del contenedor de preview (Dockerfile.dev). Compila la app y
 # genera capturas BMP en /preview/out sin armar la ISO ni arrancar QEMU.
 set -e
-mkdir -p /tmp/build /data /run/notbook/covers /run/notbook/progress /data/notes
+mkdir -p /tmp/build /data /run/notbook/covers /run/notbook/progress
 cp /notbook/src/*.c /notbook/src/*.h /tmp/build/
 cd /tmp/build
 cc -O2 -o notbook main.c sha256.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
@@ -34,7 +34,6 @@ if [ "${STATE:-all}" = "all" ]; then
   run_shot reader 0 25 0 "reader-sepia"
   run_shot chapters 0 25 0 "chapters-sepia"
   run_shot wifi 0 0 0 "wifi-sepia"
-  run_shot notes 0 25 0 "notes-sepia"
   run_shot goto 0 25 0 "goto-sepia"
   run_shot library 1 0 0 "library-claro"
   run_shot reader 2 25 0 "reader-noche"

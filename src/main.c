@@ -32,6 +32,7 @@
 
 #define WIN_W 1024
 #define WIN_H 600
+#define NOTBOOK_VERSION "0.3"
 
 /* Barra lateral derecha: estado + atajos */
 #define SIDEBAR_W 132
@@ -66,8 +67,6 @@
 #define MAX_SAVED_WIFI 16
 #define MAX_SCAN_WIFI 8
 
-#define NOTES_DIR "/data/notes"
-#define NOTES_HALF_W 400
 
 #define FLUSH_INTERVAL_MS 30000
 #define BATTERY_POLL_MS 15000
@@ -110,6 +109,7 @@ typedef struct {
     int page;
     int total;
     int has_progress;
+    long long read_at;
     SDL_Texture *cover;
     int cover_tried;
 } Book;
@@ -192,12 +192,6 @@ typedef struct {
     int font_size;
     int line_height;
 
-    /* Notas en texto plano a media pantalla junto al lector (v2) */
-    int notes_active;
-    char notes[8192];
-    size_t notes_len;
-    size_t notes_cursor;
-
     /* Ir a página (G) y lista de capítulos (C) */
     char goto_buf[16];
     OutlineItem outline[MAX_OUTLINE];
@@ -221,6 +215,9 @@ typedef struct {
     /* IP de red y detección de cambios externos en /data/books */
     char net_ip[32];
     time_t books_stamp;
+
+    /* Capítulo actual según el outline del EPUB */
+    char chapter[200];
 
     WifiNet saved_wifi[MAX_SAVED_WIFI];
     int nsaved_wifi;
@@ -952,6 +949,11 @@ static void load_progress(Book *b) {
     if (parse_json_long(buf, "bookmark", &bm) == 0) { b->bookmark = bm; ok = 1; }
     if (parse_json_long(buf, "page", &pg) == 0) b->page = (int)pg;
     if (parse_json_long(buf, "total", &tot) == 0) b->total = (int)tot;
+    if (parse_json_long(buf, "read_at", &bm) == 0) b->read_at = bm;
+    else {
+        struct stat st;
+        if (stat(path, &st) == 0) b->read_at = (long long)st.st_mtime;
+    }
     if (b->page < 0) b->page = 0;
     if (b->total < 0) b->total = 0;
     b->has_progress = ok;
@@ -1012,11 +1014,12 @@ static void save_progress(App *a) {
     b->page = a->page;
     b->total = a->total;
     b->has_progress = 1;
+    b->read_at = (long long)time(NULL);
     char path[1200], json[256];
     progress_path(b->id, path, sizeof path);
     int n = snprintf(json, sizeof json,
-                     "{\"bookmark\":%lld,\"page\":%d,\"total\":%d}\n",
-                     (long long)bm, a->page, a->total);
+                     "{\"bookmark\":%lld,\"page\":%d,\"total\":%d,\"read_at\":%lld}\n",
+                     (long long)bm, a->page, a->total, b->read_at);
     write_atomic(path, json, n);
     write_atomic(LAST_FILE, b->id, strlen(b->id));
     a->dirty = 1;
@@ -1151,6 +1154,9 @@ static void draw_current(App *a);
 
 static int cmp_books(const void *pa, const void *pb) {
     const Book *a = pa, *b = pb;
+    /* Primero los leídos más recientemente; después alfabético por título. */
+    if (a->read_at != b->read_at)
+        return a->read_at > b->read_at ? -1 : 1;
     int c = strcmp(a->sortkey, b->sortkey);
     if (c) return c;
     c = strcasecmp(a->author, b->author);
@@ -1373,7 +1379,8 @@ static void build_css(App *a, char *css, size_t sz) {
 }
 
 static int reader_layout_w(App *a) {
-    return a->notes_active ? NOTES_HALF_W : CONTENT_W;
+    (void)a;
+    return CONTENT_W;
 }
 
 static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
@@ -1447,7 +1454,7 @@ static int render_reader_page(App *a) {
 }
 
 static void prefetch_next_page(App *a) {
-    if (a->mode != MODE_READER || !a->doc || a->notes_active) return;
+    if (a->mode != MODE_READER || !a->doc) return;
     if (a->next_tex) return;
     int p = a->page + 1;
     if (p >= a->total) return;
@@ -1596,6 +1603,9 @@ static void save_settings_url(App *a) {
     a->need_redraw = 1;
 }
 
+static void load_outline(App *a);
+static void update_chapter(App *a);
+
 static void open_book(App *a, int book_index) {
     if (book_index < 0 || book_index >= a->nbooks) return;
     Book *b = &a->books[book_index];
@@ -1641,9 +1651,35 @@ static void open_book(App *a, int book_index) {
     snprintf(a->last_id, sizeof a->last_id, "%s", b->id);
     write_atomic(LAST_FILE, b->id, strlen(b->id));
     a->osd[0] = 0;
+    load_outline(a);
+    update_chapter(a);
     render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
+}
+
+static void show_busy(App *a, const char *title, const char *body) {
+    snprintf(a->modal_title, sizeof a->modal_title, "%s", title);
+    snprintf(a->modal_body, sizeof a->modal_body, "%s", body);
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
+    a->modal = MODAL_SYNC;
+    a->osd[0] = 0;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+}
+
+static void clear_busy(App *a) {
+    if (a->modal == MODAL_SYNC) {
+        a->modal = MODAL_NONE;
+        a->need_redraw = 1;
+    }
+}
+
+static void open_book_feedback(App *a, int book_index, const char *title) {
+    if (book_index < 0 || book_index >= a->nbooks) return;
+    show_busy(a, title ? title : "Abriendo libro", a->books[book_index].title);
+    open_book(a, book_index);
+    clear_busy(a);
 }
 
 static void reader_goto(App *a, int page) {
@@ -1652,6 +1688,7 @@ static void reader_goto(App *a, int page) {
     if (page >= a->total) page = a->total - 1;
     if (page == a->page) return;
     a->page = page;
+    update_chapter(a);
     render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
@@ -1685,22 +1722,33 @@ static void flatten_outline(App *a, fz_outline *o, int depth) {
     }
 }
 
-static void open_chapter_list(App *a) {
-    if (!a->doc || a->mode != MODE_READER) return;
+static void load_outline(App *a) {
     a->noutline = 0;
-    a->outline_sel = 0;
+    if (!a->doc) return;
     fz_outline *outline = NULL;
     fz_try(a->mctx) {
         outline = fz_load_outline(a->mctx, a->doc);
     } fz_catch(a->mctx) {
         outline = NULL;
     }
-    if (!outline) {
-        show_notice(a, "Capítulos", "Este libro no tiene una lista de capítulos.");
-        return;
-    }
+    if (!outline) return;
     flatten_outline(a, outline, 0);
     fz_drop_outline(a->mctx, outline);
+}
+
+static void update_chapter(App *a) {
+    char best[200] = "";
+    for (int i = 0; i < a->noutline; i++) {
+        if (a->outline[i].page <= a->page)
+            snprintf(best, sizeof best, "%s", a->outline[i].title);
+    }
+    snprintf(a->chapter, sizeof a->chapter, "%s", best);
+}
+
+static void open_chapter_list(App *a) {
+    if (!a->doc || a->mode != MODE_READER) return;
+    if (a->noutline == 0) load_outline(a);
+    a->outline_sel = 0;
     if (a->noutline == 0) {
         show_notice(a, "Capítulos", "Este libro no tiene una lista de capítulos.");
         return;
@@ -1736,97 +1784,6 @@ static void reader_relayout(App *a) {
     open_book(a, idx);
 }
 
-/* --- Notas en texto plano (v2), a media pantalla con el lector --- */
-
-static void note_path(App *a, char *out, size_t sz) {
-    if (a->cur_book >= 0 && a->cur_book < a->nbooks)
-        snprintf(out, sz, "%s/%s.txt", NOTES_DIR, a->books[a->cur_book].id);
-    else
-        snprintf(out, sz, "%s/general.txt", NOTES_DIR);
-}
-
-static void notes_load(App *a) {
-    char path[1200];
-    mkdir(NOTES_DIR, 0755);
-    note_path(a, path, sizeof path);
-    int n = read_file(path, a->notes, sizeof a->notes);
-    if (n < 0) n = 0;
-    a->notes_len = (size_t)n;
-    a->notes_cursor = a->notes_len;
-}
-
-static void notes_save(App *a) {
-    char path[1200];
-    mkdir(NOTES_DIR, 0755);
-    note_path(a, path, sizeof path);
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
-    fwrite(a->notes, 1, a->notes_len, f);
-    fclose(f);
-    a->dirty = 1;
-}
-
-static void toggle_notes(App *a) {
-    if (a->mode != MODE_READER) return;
-    if (!a->notes_active) {
-        if (a->cur_book < 0 || !a->doc) return;
-        save_progress(a);
-        close_reader_doc(a);
-        a->notes_active = 1;
-        notes_load(a);
-        int idx = a->cur_book;
-        open_book(a, idx);
-    } else {
-        notes_save(a);
-        int idx = a->cur_book;
-        save_progress(a);
-        close_reader_doc(a);
-        a->notes_active = 0;
-        open_book(a, idx);
-    }
-    a->need_redraw = 1;
-}
-
-static void notes_insert(App *a, const char *s, size_t add) {
-    if (add == 0) return;
-    if (a->notes_len + add >= sizeof(a->notes) - 1) return;
-    memmove(a->notes + a->notes_cursor + add, a->notes + a->notes_cursor,
-            a->notes_len - a->notes_cursor + 1);
-    memcpy(a->notes + a->notes_cursor, s, add);
-    a->notes_len += add;
-    a->notes_cursor += add;
-    notes_save(a);
-    a->need_redraw = 1;
-}
-
-static void notes_backspace(App *a) {
-    if (a->notes_cursor == 0) return;
-    size_t p = a->notes_cursor - 1;
-    while (p > 0 && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p--;
-    size_t remove = a->notes_cursor - p;
-    memmove(a->notes + p, a->notes + a->notes_cursor,
-            a->notes_len - a->notes_cursor + 1);
-    a->notes_len -= remove;
-    a->notes_cursor = p;
-    notes_save(a);
-    a->need_redraw = 1;
-}
-
-static void notes_move_cursor(App *a, int dir) {
-    if (dir < 0) {
-        if (a->notes_cursor == 0) return;
-        size_t p = a->notes_cursor - 1;
-        while (p > 0 && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p--;
-        a->notes_cursor = p;
-    } else {
-        if (a->notes_cursor >= a->notes_len) return;
-        size_t p = a->notes_cursor + 1;
-        while (p < a->notes_len && ((unsigned char)a->notes[p] & 0xC0) == 0x80) p++;
-        a->notes_cursor = p;
-    }
-    a->need_redraw = 1;
-}
-
 static void adjust_font_size(App *a, int delta) {
     int ns = a->font_size + delta;
     if (ns < 10) ns = 10;
@@ -1835,9 +1792,13 @@ static void adjust_font_size(App *a, int delta) {
         show_osd(a, "Texto %d", a->font_size);
         return;
     }
+    char b[32];
+    snprintf(b, sizeof b, "%d px", ns);
+    show_busy(a, "Cambiando tamaño de texto", b);
     a->font_size = ns;
     save_settings(a);
     reader_relayout(a);
+    clear_busy(a);
     show_osd(a, "Texto %d", a->font_size);
 }
 
@@ -1848,15 +1809,19 @@ static void cycle_line_height(App *a) {
     for (int i = 0; i < n; i++) {
         if (steps[i] == a->line_height) { next = steps[(i + 1) % n]; break; }
     }
+    char b[32];
+    snprintf(b, sizeof b, "%.2f", (double)next / 100.0);
+    show_busy(a, "Cambiando interlineado", b);
     a->line_height = next;
     save_settings(a);
     reader_relayout(a);
+    clear_busy(a);
     show_osd(a, "Interlineado %.2f", (double)a->line_height / 100.0);
 }
 
 static void reader_next(App *a) {
     if (!a->doc || a->page >= a->total - 1) return;
-    if (a->next_tex && a->next_page == a->page + 1 && !a->notes_active) {
+    if (a->next_tex && a->next_page == a->page + 1) {
         if (a->page_tex) SDL_DestroyTexture(a->page_tex);
         a->page_tex = a->next_tex;
         a->page_tex_w = a->next_tex_w;
@@ -1868,6 +1833,7 @@ static void reader_next(App *a) {
         a->page++;
         render_reader_page(a);
     }
+    update_chapter(a);
     save_progress(a);
     a->need_redraw = 1;
 }
@@ -1875,33 +1841,42 @@ static void reader_next(App *a) {
 static void reader_prev(App *a) {
     if (!a->doc || a->page <= 0) return;
     a->page--;
+    update_chapter(a);
     render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
 }
 
 static void reader_to_library(App *a) {
-    int idx = a->cur_book;
+    char keep_id[65] = "";
+    if (a->cur_book >= 0 && a->cur_book < a->nbooks)
+        snprintf(keep_id, sizeof keep_id, "%s", a->books[a->cur_book].id);
     if (a->doc) save_progress(a);
     close_reader_doc(a);
     a->mode = MODE_LIBRARY;
-    int pos = filtered_pos_of_book(a, idx);
-    if (pos >= 0) a->sel = pos;
+    if (a->nbooks > 1) qsort(a->books, a->nbooks, sizeof(Book), cmp_books);
+    apply_filter(a);
+    int idx = find_book_by_id(a, keep_id);
+    int pos = idx >= 0 ? filtered_pos_of_book(a, idx) : -1;
+    if (pos >= 0) a->sel = pos; else if (a->sel >= a->nfiltered) a->sel = 0;
     a->osd[0] = 0;
     a->need_redraw = 1;
 }
 
 static void toggle_theme(App *a) {
+    int nt = (a->theme + 1) % 4;
     if (a->mode == MODE_READER && a->doc) {
         int idx = a->cur_book;
+        show_busy(a, "Cambiando tema", a->themes[nt].name);
         save_progress(a);
         close_reader_doc(a);
-        a->theme = (a->theme + 1) % 4;
+        a->theme = nt;
         save_settings(a);
         open_book(a, idx);
+        clear_busy(a);
         if (a->mode == MODE_READER) show_osd(a, "Tema: %s", a->themes[a->theme].name);
     } else {
-        a->theme = (a->theme + 1) % 4;
+        a->theme = nt;
         save_settings(a);
         show_osd(a, "Tema: %s", a->themes[a->theme].name);
     }
@@ -1928,7 +1903,6 @@ static void modal_confirm_power(App *a) {
 }
 
 static void do_poweroff(App *a) {
-    if (a->notes_active) notes_save(a);
     if (a->mode == MODE_READER && a->doc) save_progress(a);
     flush_now(a);
     sync();
@@ -1981,7 +1955,6 @@ static void trigger_sync(App *a) {
 
 static void suspend_now(App *a, const char *reason) {
     a->suspending = 1;
-    if (a->notes_active) notes_save(a);
     if (a->mode == MODE_READER && a->doc) save_progress(a);
     if (strcmp(reason, "Suspensión manual") == 0) {
         snprintf(a->modal_title, sizeof a->modal_title, "Suspender");
@@ -2293,107 +2266,23 @@ static void draw_library(App *a) {
 
 }
 
-static void draw_notes_panel(App *a) {
-    Theme *t = &a->themes[a->theme];
-    int px = 428, py = 28, pw = 430, ph = 528;
-    fill_round_rect(a->ren, px, py, pw, ph, 12, t->panel, 255);
-    draw_outline_round(a->ren, px, py, pw, ph, 12, t->border, 255);
-    draw_text(a, a->f_small_b, "NOTAS", t->accent, px + 18, py + 14, 80, 0);
-    if (a->cur_book >= 0 && a->cur_book < a->nbooks) {
-        char tline[300];
-        snprintf(tline, sizeof tline, "· %s", a->books[a->cur_book].title);
-        draw_text(a, a->f_small, tline, t->muted, px + 76, py + 14, pw - 96, 0);
-    }
-
-    char disp[8300];
-    size_t dl = 0;
-    memcpy(disp, a->notes, a->notes_cursor);
-    dl = a->notes_cursor;
-    disp[dl++] = '|';
-    memcpy(disp + dl, a->notes + a->notes_cursor, a->notes_len - a->notes_cursor);
-    dl += a->notes_len - a->notes_cursor;
-    disp[dl] = 0;
-
-    int maxw = pw - 36;
-    int lineh = 23;
-    int y0 = py + 48;
-    int maxlines = (ph - 48 - 34) / lineh;
-    int starts[256], lens[256];
-    int nlines = 0;
-    size_t i = 0;
-    while (i < dl && nlines < 256) {
-        size_t start = i;
-        int w = 0;
-        while (i < dl && disp[i] != '\n') {
-            unsigned char c = (unsigned char)disp[i];
-            int cl = 1;
-            if ((c & 0xE0) == 0xC0) cl = 2;
-            else if ((c & 0xF0) == 0xE0) cl = 3;
-            else if ((c & 0xF8) == 0xF0) cl = 4;
-            if (i + (size_t)cl > dl) cl = 1;
-            char tmp[8];
-            memcpy(tmp, disp + i, (size_t)cl);
-            tmp[cl] = 0;
-            int cw = 0, ch = 0;
-            TTF_SizeUTF8(a->f_ui, tmp, &cw, &ch);
-            if (w + cw > maxw && i > start) break;
-            w += cw;
-            i += (size_t)cl;
-        }
-        starts[nlines] = (int)start;
-        lens[nlines] = (int)(i - start);
-        nlines++;
-        if (i < dl && disp[i] == '\n') i++;
-        if (i == start && i < dl) i++;
-    }
-    int curline = 0;
-    for (int j = 0; j < nlines; j++) {
-        if ((size_t)starts[j] <= a->notes_cursor &&
-            a->notes_cursor <= (size_t)(starts[j] + lens[j])) {
-            curline = j;
-            break;
-        }
-    }
-    int first = 0;
-    if (nlines > maxlines) {
-        first = nlines - maxlines;
-        if (curline < first) first = curline;
-    }
-    for (int j = first; j < nlines && j < first + maxlines; j++) {
-        int len = lens[j];
-        if (len > 580) len = 580;
-        char line[600];
-        memcpy(line, disp + starts[j], (size_t)len);
-        line[len] = 0;
-        draw_text(a, a->f_ui, line, t->fg, px + 18, y0 + (j - first) * lineh, 0, 0);
-    }
-    if (a->notes_len == 0 && nlines <= 1)
-        draw_text(a, a->f_small, "Escribí tus notas acá…", t->muted, px + 18, y0, 0, 0);
-    draw_text(a, a->f_small, "Se guarda solo · Esc vuelve al lector",
-              t->muted, px + pw / 2, py + ph - 28, pw - 40, 1);
-}
-
 static void draw_reader(App *a) {
     Theme *t = &a->themes[a->theme];
     set_color(a->ren, t->bg, 255);
     SDL_RenderClear(a->ren);
     if (a->page_tex) {
-        SDL_Rect dst = a->notes_active
-            ? (SDL_Rect){ 16, PAGE_Y, NOTES_HALF_W, CONTENT_H }
-            : (SDL_Rect){ PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
+        SDL_Rect dst = { PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
         SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
     } else {
         draw_text(a, a->f_ui, "Cargando página…", t->muted, WIN_W / 2, 280, 0, 1);
     }
-    if (a->notes_active)
-        draw_notes_panel(a);
     char nums[64];
     snprintf(nums, sizeof nums, "%d / %d", a->page + 1, a->total);
-    if (a->notes_active)
-        draw_text(a, a->f_small, "Notas · texto plano", t->muted, 16, 566, 420, 0);
-    else if (a->cur_book >= 0 && a->cur_book < a->nbooks)
-        draw_text(a, a->f_small, a->books[a->cur_book].title, t->muted, 16, 566, 620, 0);
-    draw_text(a, a->f_small_b, nums, t->muted, 852, 566, 120, 2);
+    if (a->cur_book >= 0 && a->cur_book < a->nbooks)
+        draw_text(a, a->f_small, a->books[a->cur_book].title, t->muted, 16, 566, 300, 0);
+    draw_text(a, a->f_small_b, nums, t->muted, 434, 566, 0, 1);
+    if (a->chapter[0])
+        draw_text(a, a->f_small, a->chapter, t->muted, 852, 566, 320, 2);
 }
 
 static void draw_icon_plug(SDL_Renderer *r, int x, int y, SDL_Color c) {
@@ -2671,29 +2560,21 @@ static void draw_sidebar(App *a) {
 
     static const SideKey lib_keys[] = {
         { IC_MOVE, "Mover", "←→" }, { IC_READ, "Leer", "Enter" },
-        { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" },
-        { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
+        { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" }, { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
         { IC_SUN, "Brillo", "[ ]" }, { IC_SETTINGS, "Ajustes", "A" },
         { IC_POWER, "Apagar", "Q" }
     };
     static const SideKey reader_keys[] = {
         { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
         { IC_LINE, "Interlineado", "L" }, { IC_SUN, "Brillo", "[ ]" },
-        { IC_THEME, "Tema", "T" }, { IC_NOTES, "Notas", "N" },
+        { IC_THEME, "Tema", "T" },
         { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
         { IC_POWER, "Apagar", "Q" }
-    };
-    static const SideKey notes_keys[] = {
-        { IC_CLOSE, "Cerrar", "Esc" }, { IC_CURSOR, "Cursor", "←→" },
-        { IC_ENTER, "Línea", "Enter" }, { IC_BACKSPACE, "Borrar", "Bksp" },
-        { IC_SUN, "Brillo", "[ ]" }
     };
     const SideKey *keys;
     int nkeys;
     if (a->mode == MODE_LIBRARY) {
         keys = lib_keys; nkeys = (int)(sizeof(lib_keys) / sizeof(lib_keys[0]));
-    } else if (a->notes_active) {
-        keys = notes_keys; nkeys = (int)(sizeof(notes_keys) / sizeof(notes_keys[0]));
     } else {
         keys = reader_keys; nkeys = (int)(sizeof(reader_keys) / sizeof(reader_keys[0]));
     }
@@ -2701,6 +2582,8 @@ static void draw_sidebar(App *a) {
     for (int i = 0; i < nkeys; i++) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
     }
+    fill_round_rect(a->ren, x + 14, 548, w - 28, 1, 0, t->border, 255);
+    draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 558, 0, 1);
 }
 
 static void draw_current(App *a) {
@@ -2853,17 +2736,6 @@ static void handle_key(App *a, SDL_Keycode k) {
         return;
     }
 
-    if (a->mode == MODE_READER && a->notes_active) {
-        if (k == SDLK_ESCAPE || k == SDLK_n) toggle_notes(a);
-        else if (k == SDLK_BACKSPACE) notes_backspace(a);
-        else if (is_enter(k)) notes_insert(a, "\n", 1);
-        else if (k == SDLK_LEFT) notes_move_cursor(a, -1);
-        else if (k == SDLK_RIGHT) notes_move_cursor(a, 1);
-        else if (k == SDLK_LEFTBRACKET) adjust_brightness(a, -10);
-        else if (k == SDLK_RIGHTBRACKET) adjust_brightness(a, 10);
-        return;
-    }
-
     if (a->mode == MODE_LIBRARY) {
         if (a->search_active) {
             if (k == SDLK_ESCAPE) {
@@ -2880,7 +2752,7 @@ static void handle_key(App *a, SDL_Keycode k) {
             } else if (is_enter(k)) {
                 if (a->nfiltered > 0) {
                     a->search_active = 0;
-                    open_book(a, a->filtered[a->sel]);
+                    open_book_feedback(a, a->filtered[a->sel], "Abriendo libro");
                 }
             } else if (k == SDLK_LEFT) move_sel(a, -1);
             else if (k == SDLK_RIGHT) move_sel(a, 1);
@@ -2891,8 +2763,7 @@ static void handle_key(App *a, SDL_Keycode k) {
             else if (k == SDLK_HOME) { a->sel = 0; request_frame(a); }
             else if (k == SDLK_END) { a->sel = a->nfiltered ? a->nfiltered - 1 : 0; request_frame(a); }
             return;
-        }
-        if (k == SDLK_SLASH) {
+        } else if (k == SDLK_SLASH) {
             a->search_active = 1;
             a->suppress_slash = 1;
             request_frame(a);
@@ -2904,7 +2775,7 @@ static void handle_key(App *a, SDL_Keycode k) {
                 request_frame(a);
             }
         } else if (is_enter(k)) {
-            if (a->nfiltered > 0) open_book(a, a->filtered[a->sel]);
+            if (a->nfiltered > 0) open_book_feedback(a, a->filtered[a->sel], "Abriendo libro");
         } else if (k == SDLK_LEFT) move_sel(a, -1);
         else if (k == SDLK_RIGHT) move_sel(a, 1);
         else if (k == SDLK_UP) move_sel(a, -4);
@@ -2935,8 +2806,6 @@ static void handle_key(App *a, SDL_Keycode k) {
         reader_prev(a);
     else if (k == SDLK_ESCAPE)
         reader_to_library(a);
-    else if (k == SDLK_n)
-        toggle_notes(a);
     else if (k == SDLK_g)
         open_goto_page(a);
     else if (k == SDLK_c)
@@ -2984,8 +2853,6 @@ static void handle_event(App *a, SDL_Event *ev) {
                 a->sync_url_edit[used + add] = 0;
                 request_frame(a);
             }
-        } else if (a->modal == MODAL_NONE && a->mode == MODE_READER && a->notes_active) {
-            notes_insert(a, ev->text.text, strlen(ev->text.text));
         } else if (a->modal == MODAL_NONE && a->mode == MODE_LIBRARY && a->search_active) {
             size_t used = strlen(a->query);
             size_t add = strlen(ev->text.text);
@@ -3141,19 +3008,7 @@ static int do_snapshot(App *a, const char *state, int theme, int page, int book,
             a->page = page - 1;
             render_reader_page(a);
         }
-        if (!strcmp(state, "notes")) {
-            toggle_notes(a);
-            if (a->notes_len == 0) {
-                const char *sample =
-                    "Ideas para el capítulo\n\n"
-                    "- La lectura necesita silencio.\n"
-                    "- Probar texto 18 e interlineado 1.75.\n"
-                    "- Comparar con la versión en papel.";
-                snprintf(a->notes, sizeof a->notes, "%s", sample);
-                a->notes_len = strlen(a->notes);
-                a->notes_cursor = a->notes_len;
-            }
-        } else if (!strcmp(state, "chapters")) {
+        if (!strcmp(state, "chapters")) {
             open_chapter_list(a);
         } else if (!strcmp(state, "goto")) {
             open_goto_page(a);
@@ -3237,7 +3092,7 @@ int main(int argc, char **argv) {
 
     if (app.last_id[0]) {
         int idx = find_book_by_id(&app, app.last_id);
-        if (idx >= 0) open_book(&app, idx);
+        if (idx >= 0) open_book_feedback(&app, idx, "Abriendo libro");
     }
     if (app.mode != MODE_READER) {
         app.mode = MODE_LIBRARY;
@@ -3318,7 +3173,7 @@ int main(int argc, char **argv) {
         /* Mientras esperamos la próxima tecla, dejamos pre-renderizada la
            página siguiente (la pantalla ya está presentada). */
         if (app.modal == MODAL_NONE && app.mode == MODE_READER && app.doc &&
-            !app.notes_active && !app.next_tex)
+            !app.next_tex)
             prefetch_next_page(&app);
 
         Uint32 timeout = 1000;
@@ -3347,7 +3202,6 @@ int main(int argc, char **argv) {
     }
 
     logmsg("saliendo");
-    if (app.notes_active) notes_save(&app);
     if (app.mode == MODE_READER && app.doc) save_progress(&app);
     flush_now(&app);
     close_reader_doc(&app);

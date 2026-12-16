@@ -1,11 +1,11 @@
-# notbook
+# notbook 0.3
 
 Lector de EPUB minimalista para la HP Mini (Atom N270, 2 GB RAM, pantalla 1024×600, HDD), pensado para leer sin distracciones y con teclado únicamente (sin mouse ni cursor).
 
 - **Base:** Alpine Linux (`x86`, `linux/386`), MuPDF (`libmupdf`) + SDL2 + SDL2_ttf.
 - **Video:** KMSDRM directo (sin Xorg, sin dbus, sin audio).
 - **Arranque:** live ISO híbrida BIOS/USB con rootfs `squashfs` + overlay en `tmpfs`, o instalación en disco con `extlinux`.
-- **Datos:** partición ext4 con label `notbook-data` montada en `/data` (`books/`, `state/`, `notes/`).
+- **Datos:** partición ext4 con label `notbook-data` montada en `/data` (`books/`, `state/`).
 
 
 
@@ -27,12 +27,13 @@ Lector:
 
 ### v1 (implementado)
 
-- Biblioteca con grilla 4×2 y búsqueda por título/autor (insensible a acentos).
+- Biblioteca con grilla 4×2 y búsqueda por título/autor (insensible a acentos), ordenada por lectura reciente primero y luego alfabéticamente.
 - Lector EPUB con Merriweather y paginado a 1024×600.
 - Temas: **Sepia** (por defecto), **Claro**, **Noche** y **Ámbar**.
 - Progreso por libro con bookmark layout-independiente de MuPDF (`fz_make_bookmark`).
 - Brillo por sysfs (`[` / `]`), persistido.
-- Barra lateral derecha con batería/AC, estado WiFi y atajos de teclado.
+- Barra lateral derecha con batería/AC, estado WiFi, IP de red, atajos con iconos y `notbook 0.3` al pie.
+- Pie del lector: título a la izquierda, página en el centro y capítulo actual (según outline del EPUB) a la derecha.
 - Estado en `/run/notbook` (tmpfs) con volcado a `/data/state`.
 - Sincronización de biblioteca por `rsync` on-demand (`S`), con WiFi encendido solo durante la operación.
 - WiFi b43 (BCM4312) apagado por defecto, redes guardadas desde la app (`W`).
@@ -42,8 +43,7 @@ Lector:
 
 ### v2 / mejoras ya incorporadas
 
-- **Notas** en texto plano a media pantalla junto al lector (`N`), guardadas por libro en `/data/notes/<id>.txt`.
-- **Tamaño de texto** (`-`/`+`, 10–28 px, por defecto 18) e **interlineado** (`L`, 1.30/1.45/1.60/1.75, por defecto 1.75), persistidos y con re-layout al vuelo.
+- **Tamaño de texto** (`-`/`+`, 10–28 px, por defecto 18) e **interlineado** (`L`, 1.30/1.45/1.60/1.75, por defecto 1.75), persistidos y con re-layout al vuelo (muestran un diálogo de progreso mientras re-layouta).
 - **Ir a página** (`G`) y **lista de capítulos** (`C`, outline del EPUB resuelto con `fz_resolve_link`).
 - Recarga manual de la biblioteca (`R`).
 - Ajustes (`A` en biblioteca): URL del servidor rsync (`SYNC_URL`), guardada en `/run/notbook/sync_url` y persistida a `/data/state/sync_url`.
@@ -90,7 +90,7 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
                                  └─ apaga WiFi por defecto      │   ├─ brightness
                                                                 │   ├─ wifi.tsv
    notbook-evmon (evdev) ── tapa → notbook-power lid            │   └─ covers/
-                        ├── teclas brillo → notbook-brightness  └─ notes/<id>.txt
+                        ├── teclas brillo → notbook-brightness
                         └── botón encendido → notbook-power poweroff
 
    Red on-demand (solo sync/escaneo): b43 + wpa_supplicant + udhcpc
@@ -110,7 +110,6 @@ Probado por el usuario en la netbook con fotos y sesiones reales:
 
 - `/run/notbook` (tmpfs): estado vivo (`progress/`, `covers/`, `last`, `settings.json`, `brightness`, `wifi.tsv`, `index.tsv`).
 - `/data/state`: copia persistente del estado; se vuelca con `notbook-flush` (tapa, apagado, sync, batería baja y periódicamente con AC).
-- `/data/notes/<id>.txt`: notas de texto plano por libro.
 - Progreso: `progress/<id>.json` con `bookmark` (MuPDF), `page` y `total`.
 - Al arrancar sin estado previo, `notbook-data-mount` copia índice y portadas precomputados desde `/usr/share/notbook`.
 
@@ -168,11 +167,11 @@ make preview STATE=reader THEME=2
 make dev-image                  # fuerza la construcción de la imagen notbook-dev
 ```
 
-- `STATE`: `all` (por defecto), `library`, `reader`, `chapters`, `notes`, `goto`, `wifi`, `power`.
+- `STATE`: `all` (por defecto), `library`, `reader`, `chapters`, `goto`, `wifi`, `power`, `settings`.
 - `THEME`: `0` Sepia, `1` Claro, `2` Noche, `3` Ámbar.
 - También se pueden pasar `PAGE` y `BOOK` (índice), o los argumentos posicionales: `scripts/preview.sh reader 2`.
 
-Con `STATE=all` se generan `library-sepia`, `reader-sepia`, `chapters-sepia`, `wifi-sepia`, `notes-sepia`, `goto-sepia`, `library-claro`, `reader-noche` y `library-ambar`. Con un `STATE` puntual se genera `<state>-theme<N>.png`. Salida: `out/preview/out/`.
+Con `STATE=all` se generan `library-sepia`, `reader-sepia`, `chapters-sepia`, `wifi-sepia`, `goto-sepia`, `library-claro`, `reader-noche` y `library-ambar`. Con un `STATE` puntual se genera `<state>-theme<N>.png`. Salida: `out/preview/out/`.
 
 ## QEMU
 
@@ -279,7 +278,8 @@ Desde la biblioteca, `S` ejecuta `/usr/local/bin/notbook-sync`: prende WiFi (o u
 - `notbook-wifi-off` carga `b43` al arrancar, bloquea la radio por `rfkill` y apaga el LED azul. El módulo **queda cargado** (con la radio bloqueada): en la HP Mini, descargarlo (`rmmod b43`) hace que el LED azul vuelva a prenderse. La interfaz se considera apagada según `rfkill`.
 - Conexión con `wpa_supplicant` + `udhcpc`.
 - Redes guardadas por la app en `/run/notbook/wifi.tsv` (SSID + PSK, persistido a `/data/state/wifi.tsv`); al sincronizar se prueban automáticamente. `WIFI_SSID`/`WIFI_PSK` en `/etc/notbook/sync.conf` son un fallback opcional.
-- Al guardar una red con `W`, la app corre `notbook-wifi connect`, verifica asociación + IP y muestra si conectó; si conecta, **deja el WiFi encendido**. Para apagarlo manualmente: `W` y elegir **Apagar WiFi** al final de la lista (o `W` + `Esc` si estaba apagado antes de abrir el selector). Después de sincronizar (`S`), si el equipo está enchufado (AC/cargando) también deja el WiFi conectado; con batería lo apaga.
+- Al guardar una red con `W`, la app corre `notbook-wifi connect`, verifica asociación + IP y muestra si conectó; si conecta, **deja el WiFi encendido y marca `/run/notbook/wifi_keep`**, con batería o enchufado. Para apagarlo manualmente: `W` y elegir **Apagar WiFi** al final de la lista (o `W` + `Esc` si estaba apagado antes de abrir el selector).
+- Después de sincronizar (`S`): si el WiFi fue prendido manualmente (`wifi_keep`) o el equipo está enchufado (AC/cargando), queda conectado; si el sync lo levantó solo y está con batería, lo apaga al terminar.
 - La barra lateral muestra la **IP de red** del equipo cuando hay WiFi/conexión, y los diálogos de WiFi/sync muestran la IP y la URL de rsync externo.
 - **rsync desde afuera**: el notbook levanta un rsync daemon propio en el puerto `8730` (`/etc/notbook/rsyncd.conf`, módulo `/books` -> `/data/books`) cuando el WiFi queda conectado. Desde la Mac:
   ```sh

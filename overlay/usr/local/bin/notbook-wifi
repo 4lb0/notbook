@@ -30,6 +30,7 @@ wifi_up() {
 }
 
 wifi_down() {
+  rm -f /run/notbook/wifi_keep
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
@@ -151,6 +152,7 @@ connect() {
     return 1
   fi
   ssid=$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+  touch /run/notbook/wifi_keep
   /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
   /usr/local/bin/notbook-smbd start 2>/dev/null || true
   echo "OK: conectado ${ssid:+a $ssid }IP $ipv4"
