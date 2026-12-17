@@ -141,6 +141,7 @@ typedef struct {
     int total;
     int has_progress;
     long long read_at;
+    int is_new; /* detectado en caliente (sync/USB) en esta sesión */
     long long fsize, fmtime;
     int layout_fs, layout_lh, layout_ver;
     SDL_Texture *cover;
@@ -1760,16 +1761,29 @@ static void fill_from_filename(const char *path, char *title, char *author) {
 
 static void draw_current(App *a);
 
-static int cmp_books(const void *pa, const void *pb) {
-    const Book *a = pa, *b = pb;
-    /* Primero los leídos más recientemente; después alfabético por título. */
-    if (a->read_at != b->read_at)
-        return a->read_at > b->read_at ? -1 : 1;
+static int cmp_books_alpha(const Book *a, const Book *b) {
     int c = strcmp(a->sortkey, b->sortkey);
     if (c) return c;
     c = strcasecmp(a->author, b->author);
     if (c) return c;
     return strcmp(a->title, b->title);
+}
+
+static int cmp_books(const void *pa, const void *pb) {
+    const Book *a = pa, *b = pb;
+    /* Nuevos detectados en caliente primero; después los abiertos/leyendo
+       (más reciente primero) y al final los nunca abiertos alfabéticamente.
+       El grupo de nuevos se ordena alfabético. */
+    if (a->is_new != b->is_new)
+        return a->is_new ? -1 : 1;
+    if (a->is_new) return cmp_books_alpha(a, b);
+    int a_open = (a->read_at > 0 || a->has_progress);
+    int b_open = (b->read_at > 0 || b->has_progress);
+    if (a_open != b_open)
+        return a_open ? -1 : 1;
+    if (a_open && a->read_at != b->read_at)
+        return a->read_at > b->read_at ? -1 : 1;
+    return cmp_books_alpha(a, b);
 }
 
 static void apply_filter(App *a) {
@@ -1822,6 +1836,21 @@ static int rescan_library(App *a, const char *select_id) {
     if (select_id && select_id[0]) snprintf(keep_id, sizeof keep_id, "%s", select_id);
     else if (a->nfiltered > 0 && a->sel >= 0 && a->sel < a->nfiltered)
         snprintf(keep_id, sizeof keep_id, "%s", a->books[a->filtered[a->sel]].id);
+
+    /* Recordar rutas de la biblioteca anterior para marcar como nuevos sólo
+       los EPUB detectados en un rescan en caliente (sync/USB). Al arrancar
+       old_count=0 y no se marca ninguno: rige el orden normal. */
+    int old_count = a->nbooks;
+    char (*old_paths)[1024] = NULL;
+    if (old_count > 0) {
+        old_paths = malloc(sizeof(*old_paths) * (size_t)old_count);
+        if (old_paths) {
+            for (int i = 0; i < old_count; i++)
+                snprintf(old_paths[i], sizeof old_paths[i], "%s", a->books[i].path);
+        } else {
+            old_count = 0;
+        }
+    }
 
     free_books(a);
     free(a->filtered);
@@ -1893,6 +1922,13 @@ static int rescan_library(App *a, const char *select_id) {
             snprintf(comb, sizeof comb, "%s %s", b->title, b->author);
             fold_utf8(comb, b->folded, sizeof b->folded);
             fold_utf8(b->title, b->sortkey, sizeof b->sortkey);
+            if (old_count > 0) {
+                int was = 0;
+                for (int i = 0; i < old_count; i++) {
+                    if (strcmp(old_paths[i], b->path) == 0) { was = 1; break; }
+                }
+                b->is_new = !was;
+            }
             load_progress(b);
             a->nbooks++;
         }
@@ -1900,6 +1936,7 @@ static int rescan_library(App *a, const char *select_id) {
     } else {
         logmsg("no puedo abrir %s: %s", BOOKS_DIR, strerror(errno));
     }
+    free(old_paths);
     free(cache);
 
     if (a->nbooks > 1)
@@ -2646,6 +2683,7 @@ static void open_book(App *a, int book_index) {
     close_reader_doc(a);
     a->doc = doc;
     a->cur_book = book_index;
+    b->is_new = 0; /* al abrirlo pasa al grupo de leídos/leyendo */
     a->doc_fs = a->font_size;
     a->doc_lh = a->line_height;
     a->total = total;
