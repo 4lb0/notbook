@@ -36,7 +36,7 @@ BIOS
 | Arranque | `initramfs/init` | Encontrar el medio, montar SquashFS + overlay y cambiar de raíz | `initramfs/init` |
 | Bootloader | isolinux / extlinux | Menú live, instalar, logs; arranque BIOS/USB | `boot/isolinux.cfg`, `notbook-install` |
 | Sistema | OpenRC + scripts | Splash, montaje de datos, energía, WiFi, sync, sshd, importación USB | `overlay/` |
-| Aplicación | `notbook` | Biblioteca, lector EPUB, temas, WiFi, sincronización, energía | `src/main.c` |
+| Aplicación | `notbook` | Biblioteca, lector EPUB/PDF, temas, WiFi, sincronización, energía | `src/main.c` |
 | Monitor hardware | `notbook-evmon` | Tapa, botón de encendido y teclas de brillo por evdev | `src/evmon.c` |
 | Precómputo | `seed` | Índice, portadas y cachés iniciales de layout/outline | `src/seed.c` |
 | Empaquetado | Docker + Makefile | Rootfs, initramfs, SquashFS, ISO híbrida, disco de datos | `scripts/`, `packages/rootfs.txt` |
@@ -69,7 +69,7 @@ El rootfs es inmutable: los cambios de sistema viven en el overlay en RAM y se p
 - Pide confirmación escribiendo `s` o `S` (o acepta `notbook.install=force` en cmdline) y avisa que borra todo el disco.
 - Crea tabla DOS y dos particiones: 1 GB para sistema con label `notbook-boot` (ext4) y el resto con label `notbook-data` (ext4).
 - Instala `extlinux` en la partición de arranque con `/boot/vmlinuz`, `/boot/initramfs`, `/live/rootfs.squashfs`, `/live/media.id` (`hdd`) y un `extlinux.conf` con entradas `notbook` (consola tty1) y `debug` (consola serie). Escribe el MBR de syslinux.
-- Copia los EPUB incluidos (y el índice/portadas precomputados) a `/data/books` y `/data/state`, marca `.firstboot` para que la app muestre el alta de WiFi o sincronice si ya hay red guardada, preserva WiFi/ajustes del live y reinicia.
+- Copia los EPUB/PDF incluidos (y el índice/portadas precomputados) a `/data/books` y `/data/state`, marca `.firstboot` para que la app muestre el alta de WiFi o sincronice si ya hay red guardada, preserva WiFi/ajustes del live y reinicia.
 
 El sistema instalado arranca con `live_media=hdd`; el initramfs encuentra el SquashFS en `/dev/sda1` y `/data` en `/dev/sda2`.
 
@@ -103,8 +103,9 @@ La app ocupa pantalla completa con lienzo lógico 1024×600 y `SDL_RenderSetLogi
 
 #### Modos y biblioteca
 
-- **Biblioteca:** grilla 4×2 de portadas 100×150, búsqueda por título/autor insensible a acentos (plegado UTF-8), orden por lectura reciente y luego alfabético. Los EPUB detectados en caliente (sync/USB/recarga) se muestran primero (en orden alfabético) durante esa sesión y pasan al grupo de leídos al abrirlos; al iniciar la app no se marca ninguno como nuevo: primero los abiertos/leyendo y al final los nunca abiertos por orden alfabético. La barra lateral muestra estado de energía/WiFi, versión y build id, y atajos.
+- **Biblioteca:** indexa `.epub` y `.pdf` (sin distinguir mayúsculas) en `/data/books`: grilla 4×2 de portadas 100×150, búsqueda por título/autor insensible a acentos (plegado UTF-8), orden por lectura reciente y luego alfabético. Metadatos de EPUB por OPF (`bookmeta.c`) y de PDF por MuPDF; si faltan, se derivan del nombre. Las portadas de PDF encajan la página 1 en 100×150 sobre blanco. Los libros detectados en caliente (sync/USB/recarga) se muestran primero (en orden alfabético) durante esa sesión y pasan al grupo de leídos al abrirlos; al iniciar la app no se marca ninguno como nuevo: primero los abiertos/leyendo y al final los nunca abiertos por orden alfabético. La barra lateral muestra estado de energía/WiFi, versión y build id, y atajos.
 - **Lector:** MuPDF maqueta el EPUB con CSS propio que fuerza Merriweather, color de texto y de fondo con `!important` y `line-height` configurable. El área de lectura es de 700×528 px a 1024×600. Ajustes persistidos: tema (0 Sepia por defecto, 1 Claro, 2 Noche, 3 Ámbar), tamaño de fuente 10–28 (18 por defecto), interlineado 120–200 (175 por defecto) y visibilidad del reloj (`clock`, 0 oculta por defecto; compatible con `settings.json` sin esa clave).
+- **PDF:** layout fijo del archivo, sin CSS, `fz_layout_document` ni acelerador de layout. Cada página se rasteriza encajada en 700×528 preservando relación de aspecto y centrada sobre fondo blanco; el tema tiñe fondo/marco y barra lateral (cambiar tema no reabre el PDF). `,` `.` y `L` no modifican el PDF (avisan “PDF: tamaño fijo”). `G` va a página, `C` usa el outline de MuPDF si existe; el progreso guarda la página (independiente de fuente/interlineado/tema).
 - **Reloj y huso:** la tecla `H` (biblioteca fuera de búsqueda y lector) muestra u oculta fecha (`dd/mm/aaaa`) y hora local (`HH:MM`) debajo de `Apagar` en la barra lateral, centrado entre `Apagar` y la versión; el estado se persiste en `settings.json` y la caché de sidebar compara visibilidad/fecha/hora. La hora usa el huso argentino UTC-3 sin `tzdata`: la app fija `TZ=ART3` con `setenv`/`tzset`, `/etc/TZ` también contiene `ART3` (en POSIX `ART3` equivale a UTC-3). Cuando el reloj está visible el `poll()` despierta al próximo minuto; oculto no agrega wakeups.
 - **Sin notas:** el lector de notas se eliminó en `9390b22`; no hay UI, atajos ni `/data/notes`.
 
@@ -163,14 +164,14 @@ El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `bright
 - **Sincronización de hora (NTP):** con AC y WiFi conectado (al arranque, al conectar desde `W`, al prender por botón físico o al enchufar con WiFi ya activo) la app lanza en segundo plano `/usr/local/bin/notbook-timesync` con stdio y fds cerrados. El script usa `flock` propio (`/run/notbook-timesync.lock`, distinto del lock de WiFi), marcas de throttle en `/run/notbook` (`timesync.last`/`timesync.ok`: mínimo 120 s entre intentos y 6 h tras un éxito, sin escribir en `/data`), y `timeout 12 ntpd -n -q` de BusyBox contra pares NTP; registra éxito/fallo en `/var/log/notbook-timesync.log`. Si falla no afecta la UI ni la red y se reintenta en una próxima conexión.
 - **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), prende WiFi temporalmente usando las redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; con batería apaga la WiFi al terminar (soft-off ámbar) salvo marca de permanencia, con AC mantiene red y servicios. Al cerrar el modal la app reindexa la biblioteca.
 - **Compartir en red:** `notbook-rsyncd` (módulo `/books` en `/data/books`, puerto 8730) y `notbook-smbd` (Samba, recurso `[books]` en `/data/books`, usuario `notbook`, SMB2, puerto 445) se levantan sólo cuando hay red activa.
-- **Importación USB:** una regla udev (`99-notbook-usb.rules`) y el sondeo cada 5 s en biblioteca llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
+- **Importación USB:** una regla udev (`99-notbook-usb.rules`) y el sondeo cada 5 s en biblioteca llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB y PDF nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
 
 ## Build, empaquetado y versionado
 
 Todo el build principal corre en Docker `linux/386` (imagen `notbook-build-x86` desde `Dockerfile`), con `Makefile`:
 
 - `make iso`: construye `out/notbook-x86-YYYYMMDD.iso` (symlink `out/notbook-x86.iso`), con SSH de diagnóstico y `localwifi` local si existe.
-- `make data`: genera `out/data.img` ext4 con label `notbook-data` y los 23 EPUB (`DATA_SIZE=1G` por defecto).
+- `make data`: genera `out/data.img` ext4 con label `notbook-data` y los EPUB/PDF de `books/` (hoy 23 EPUB; `DATA_SIZE=1G` por defecto).
 - `make all`: `iso` + `data`.
 - `make preview`: compila la app en `Dockerfile.dev` y genera capturas con SDL dummy/software en `out/preview/out/*.png` sin armar ISO ni QEMU.
 - `make run` / `make run-headless`: QEMU Atom N270, 2 GB RAM, VGA 1024×600, disco `data.img`, e1000. Con `SHOT`/`SHOT_AFTER` toma un `screendump` headless.

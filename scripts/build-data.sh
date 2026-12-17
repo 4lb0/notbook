@@ -10,7 +10,7 @@ SIZE=${DATA_SIZE:-1G}
 
 rm -rf "$DATA"
 mkdir -p "$DATA/books" "$DATA/state"
-find "$LIVE/books" -maxdepth 1 -type f -name '*.epub' -exec cp -a {} "$DATA/books/" \;
+find "$LIVE/books" -maxdepth 1 -type f \( -iname '*.epub' -o -iname '*.pdf' \) -exec cp -a {} "$DATA/books/" \;
 echo "libros en el disco: $(find "$DATA/books" -type f | wc -l)"
 
 rm -f "$IMG"

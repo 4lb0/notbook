@@ -116,6 +116,15 @@ static int ends_epub(const char *name) {
     return n > 5 && strcasecmp(name + n - 5, ".epub") == 0;
 }
 
+static int ends_pdf(const char *name) {
+    size_t n = strlen(name);
+    return n > 4 && strcasecmp(name + n - 4, ".pdf") == 0;
+}
+
+static int ends_book(const char *name) {
+    return ends_epub(name) || ends_pdf(name);
+}
+
 static void write_bmp(const char *path, fz_pixmap *pix) {
     int w = pix->w, h = pix->h;
     int row = (w * 3 + 3) & ~3;
@@ -188,8 +197,9 @@ static void flatten_seed_outline(fz_context *ctx, fz_document *doc, fz_outline *
     }
 }
 
-static void generate_layout_cache(fz_context *ctx, const char *epub, const char *outdir,
+static void generate_layout_cache(fz_context *ctx, const char *path, const char *outdir,
                                   const char *id) {
+    int is_pdf = ends_pdf(path);
     char cache_dir[1200], accel_name[160], accel_path[1400];
     char outline_name[160], outline_path[1400];
     char accel_sig[32], outline_sig[32];
@@ -200,22 +210,26 @@ static void generate_layout_cache(fz_context *ctx, const char *epub, const char 
     snprintf(outline_name, sizeof outline_name, "%s.%s.outline", id, outline_sig);
     snprintf(accel_path, sizeof accel_path, "%s/%s", cache_dir, accel_name);
     snprintf(outline_path, sizeof outline_path, "%s/%s", cache_dir, outline_name);
-    if (access(accel_path, R_OK) == 0 && access(outline_path, R_OK) == 0) return;
+    /* PDF: sólo outline (sin CSS/layout/acelerador de EPUB). */
+    if (access(outline_path, R_OK) == 0 &&
+        (is_pdf || access(accel_path, R_OK) == 0)) return;
 
     fz_document *doc = NULL;
     fz_outline *outline = NULL;
     fz_var(doc);
     fz_var(outline);
     fz_try(ctx) {
-        doc = fz_open_document(ctx, epub);
-        char css[512];
-        snprintf(css, sizeof css,
-                 "* { font-family: Merriweather !important; color: #%02x%02x%02x !important; "
-                 "background-color: transparent !important; } "
-                 "body { background-color: #%02x%02x%02x !important; line-height: %.2f !important; }",
-                 0x3a, 0x2a, 0x1a, 0xef, 0xe0, 0xc6, (double)LINE_HEIGHT / 100.0);
-        fz_style_document(ctx, doc, 1, css);
-        fz_layout_document(ctx, doc, CONTENT_W, CONTENT_H, (float)FONT_SIZE);
+        doc = fz_open_document(ctx, path);
+        if (!is_pdf) {
+            char css[512];
+            snprintf(css, sizeof css,
+                     "* { font-family: Merriweather !important; color: #%02x%02x%02x !important; "
+                     "background-color: transparent !important; } "
+                     "body { background-color: #%02x%02x%02x !important; line-height: %.2f !important; }",
+                     0x3a, 0x2a, 0x1a, 0xef, 0xe0, 0xc6, (double)LINE_HEIGHT / 100.0);
+            fz_style_document(ctx, doc, 1, css);
+            fz_layout_document(ctx, doc, CONTENT_W, CONTENT_H, (float)FONT_SIZE);
+        }
         int total = fz_count_pages(ctx, doc);
         if (total <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
         SeedOutline *items = calloc(MAX_OUTLINE, sizeof(SeedOutline));
@@ -239,7 +253,7 @@ static void generate_layout_cache(fz_context *ctx, const char *epub, const char 
             }
             free(items);
         }
-        if (fz_document_supports_accelerator(ctx, doc)) {
+        if (!is_pdf && fz_document_supports_accelerator(ctx, doc)) {
             char tmp[1420];
             snprintf(tmp, sizeof tmp, "%s.tmp", accel_path);
             fz_try(ctx) {
@@ -253,7 +267,7 @@ static void generate_layout_cache(fz_context *ctx, const char *epub, const char 
         if (outline) fz_drop_outline(ctx, outline);
         if (doc) fz_drop_document(ctx, doc);
     } fz_catch(ctx) {
-        fprintf(stderr, "seed: layout %s: %s\n", epub, fz_caught_message(ctx));
+        fprintf(stderr, "seed: layout %s: %s\n", path, fz_caught_message(ctx));
     }
 }
 
@@ -279,26 +293,49 @@ static int pixmap_is_blank(fz_pixmap *pix) {
     return sum_sq * nc - S * S < 36 * nc * nc;
 }
 
-static void render_cover(fz_context *ctx, const char *epub, const char *out) {
+static void render_cover(fz_context *ctx, const char *path, const char *out) {
+    int is_pdf = ends_pdf(path);
     fz_document *doc = NULL;
     fz_page *page = NULL;
     fz_pixmap *pix = NULL;
-    fz_var(doc); fz_var(page); fz_var(pix);
+    fz_device *dev = NULL;
+    fz_var(doc); fz_var(page); fz_var(pix); fz_var(dev);
     fz_try(ctx) {
-        doc = fz_open_document(ctx, epub);
-        fz_layout_document(ctx, doc, 300, 450, 20);
+        doc = fz_open_document(ctx, path);
+        if (!is_pdf) fz_layout_document(ctx, doc, 300, 450, 20);
         if (fz_count_pages(ctx, doc) < 1) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
         page = fz_load_page(ctx, doc, 0);
-        pix = fz_new_pixmap_from_page(ctx, page,
-                fz_scale((float)COVER_W / 300.0f, (float)COVER_H / 450.0f),
-                fz_device_rgb(ctx), 0);
+        if (is_pdf) {
+            fz_rect rect = fz_bound_page(ctx, page);
+            float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
+            if (bw <= 0 || bh <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
+            float sx = (float)COVER_W / bw, sy = (float)COVER_H / bh;
+            float scale = sx < sy ? sx : sy;
+            fz_irect cb = fz_irect_from_rect(fz_make_rect(0, 0,
+                    (float)COVER_W, (float)COVER_H));
+            pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), cb, NULL, 0);
+            fz_clear_pixmap_with_value(ctx, pix, 255);
+            fz_matrix m = fz_scale(scale, scale);
+            m.e = (float)COVER_W / 2.0f - (rect.x0 + bw / 2.0f) * scale;
+            m.f = (float)COVER_H / 2.0f - (rect.y0 + bh / 2.0f) * scale;
+            dev = fz_new_draw_device(ctx, m, pix);
+            fz_run_page(ctx, page, dev, fz_identity, NULL);
+            fz_close_device(ctx, dev);
+            fz_drop_device(ctx, dev);
+            dev = NULL;
+        } else {
+            pix = fz_new_pixmap_from_page(ctx, page,
+                    fz_scale((float)COVER_W / 300.0f, (float)COVER_H / 450.0f),
+                    fz_device_rgb(ctx), 0);
+        }
         if (!pixmap_is_blank(pix)) write_bmp(out, pix);
     } fz_always(ctx) {
+        if (dev) fz_drop_device(ctx, dev);
         if (pix) fz_drop_pixmap(ctx, pix);
         if (page) fz_drop_page(ctx, page);
         if (doc) fz_drop_document(ctx, doc);
     } fz_catch(ctx) {
-        fprintf(stderr, "seed: portada %s: %s\n", epub, fz_caught_message(ctx));
+        fprintf(stderr, "seed: portada %s: %s\n", path, fz_caught_message(ctx));
     }
 }
 
@@ -387,7 +424,7 @@ int main(int argc, char **argv) {
     int count = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
-        if (!ends_epub(de->d_name)) continue;
+        if (!ends_book(de->d_name)) continue;
         char path[1200];
         snprintf(path, sizeof path, "%s/%s", books, de->d_name);
         struct stat st;

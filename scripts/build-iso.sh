@@ -88,8 +88,9 @@ fi
 
 say "Incluyendo libros en el live (/data/books)"
 mkdir -p "$R/data/books" "$R/data/state"
-cp -a "$LIVE/books/"*.epub "$R/data/books/"
-echo "libros incluidos: $(find "$R/data/books" -maxdepth 1 -type f -name '*.epub' | wc -l)"
+find "$LIVE/books" -maxdepth 1 -type f \( -iname '*.epub' -o -iname '*.pdf' \) \
+  -exec cp -a {} "$R/data/books/" \;
+echo "libros incluidos: $(find "$R/data/books" -maxdepth 1 -type f \( -iname '*.epub' -o -iname '*.pdf' \) | wc -l)"
 
 say "Firmware b43 (BCM4312)"
 if [ -d "$LIVE/firmware/b43" ]; then
@@ -125,7 +126,7 @@ say "Precomputando índice y portadas"
 mkdir -p "$R/usr/share/notbook"
 SEED_CACHE=/cache/seed
 SEED_KEY=$( { echo "layout-v1"; \
-  find "$LIVE/books" -maxdepth 1 -type f -name '*.epub' -printf '%f %s %T@\n'; \
+  find "$LIVE/books" -maxdepth 1 -type f \( -iname '*.epub' -o -iname '*.pdf' \) -printf '%f %s %T@\n'; \
   md5sum "$LIVE/src/seed.c" "$LIVE/src/bookmeta.c" "$LIVE/src/bookmeta.h"; \
   find "$R/usr/share/fonts" -type f -printf '%P %s\n' 2>/dev/null; \
 } | sort | md5sum | cut -d' ' -f1)

@@ -1,6 +1,6 @@
 # notbook
 
-OS minimalista hecho a medida para la HP Mini 110-1000 (Atom N270, 2 GB RAM, HDD): Alpine Linux `linux/386` + MuPDF + SDL2 sobre KMSDRM, con lector EPUB a pantalla completa, teclado únicamente y el disco dormido mientras se lee. Es un proyecto de sistema operativo propio y no una app sobre un Linux genérico: incluye su initramfs, rootfs SquashFS con overlay en tmpfs, servicios OpenRC mínimos, política de energía para el HDD mecánico, instalador en disco, ISO live híbrida BIOS/USB y modo debug/desarrollo con SSH.
+OS minimalista hecho a medida para la HP Mini 110-1000 (Atom N270, 2 GB RAM, HDD): Alpine Linux `linux/386` + MuPDF + SDL2 sobre KMSDRM, con lector EPUB y PDF a pantalla completa, teclado únicamente y el disco dormido mientras se lee. Es un proyecto de sistema operativo propio y no una app sobre un Linux genérico: incluye su initramfs, rootfs SquashFS con overlay en tmpfs, servicios OpenRC mínimos, política de energía para el HDD mecánico, instalador en disco, ISO live híbrida BIOS/USB y modo debug/desarrollo con SSH.
 
 ## Contenido
 

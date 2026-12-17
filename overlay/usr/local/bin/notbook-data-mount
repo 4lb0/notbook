@@ -65,7 +65,7 @@ start() {
   fi
   # Lista para la app lo antes posible; las tareas opcionales siguen después.
   touch /run/notbook-ready
-  # Importar EPUBs de pendrives USB en segundo plano (la app reindexa al
+  # Importar EPUBs/PDFs de pendrives USB en segundo plano (la app reindexa al
   # detectar usb-imported). Sin pendrive el script sale sin tocar el HDD.
   ( export NOTBOOK_IMPORT_BOOT=1; exec /usr/local/bin/notbook-import-usb ) </dev/null >/dev/null 2>&1 &
   # WiFi arranca apagada en soft-off ámbar; la app conecta sola si está
