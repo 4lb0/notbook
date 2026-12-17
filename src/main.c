@@ -212,6 +212,10 @@ typedef struct {
     int page, total;
     SDL_Texture *page_tex;
     int page_tex_w, page_tex_h;
+    /* PDF: zoom de página (porcentaje; 100 = encajar en el área) y scroll
+       vertical dentro de la textura ampliada. */
+    int pdf_zoom;
+    int pdf_scroll_y;
 
     char last_id[65];
     char osd[128];
@@ -275,7 +279,7 @@ typedef struct {
     SDL_Texture *sidebar_tex;
     int sidebar_w, sidebar_h;
     int sidebar_valid;
-    int sb_mode, sb_theme, sb_present, sb_pct, sb_charging, sb_ac, sb_wifi;
+    int sb_mode, sb_theme, sb_pdf, sb_present, sb_pct, sb_charging, sb_ac, sb_wifi;
     char sb_ip[32];
     int sb_clock_on;
     char sb_clock_date[16], sb_clock_time[16];
@@ -2686,6 +2690,19 @@ static void stash_reader_doc(App *a) {
 /* Renderiza una página en una textura existente (si coincide el tamaño) o
    crea una nueva. Reutiliza un único pixmap para evitar malloc/free de ~1 MB
    en cada cambio de página. */
+/* Escala de rasterizado de una página PDF: encaja en el área de lectura y
+   aplica el zoom, con un tope duro de 4096 px por lado. */
+static float pdf_page_scale(fz_rect rect, int zoom) {
+    float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
+    if (bw <= 0 || bh <= 0) return 0;
+    float sx = (float)CONTENT_W / bw, sy = (float)CONTENT_H / bh;
+    float scale = (sx < sy ? sx : sy) * (float)(zoom > 0 ? zoom : 100) / 100.0f;
+    float mw = bw * scale, mh = bh * scale;
+    float maxd = mw > mh ? mw : mh;
+    if (maxd > 4096.0f) scale *= 4096.0f / maxd;
+    return scale;
+}
+
 static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int *out_h,
                             int *tex_w, int *tex_h) {
     if (!a->doc) return -1;
@@ -2708,14 +2725,16 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
                marco alrededor de la hoja). */
             float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
             if (bw <= 0 || bh <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
-            float sx = (float)CONTENT_W / bw, sy = (float)CONTENT_H / bh;
-            float scale = sx < sy ? sx : sy;
+            float scale = pdf_page_scale(rect, a->pdf_zoom);
+            if (scale <= 0.0f) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
             pw = (int)floorf(bw * scale + 0.5f);
             ph = (int)floorf(bh * scale + 0.5f);
             if (pw < 1) pw = 1;
             if (ph < 1) ph = 1;
-            if (pw > CONTENT_W) pw = CONTENT_W;
-            if (ph > CONTENT_H) ph = CONTENT_H;
+            if (a->pdf_zoom <= 100) {
+                if (pw > CONTENT_W) pw = CONTENT_W;
+                if (ph > CONTENT_H) ph = CONTENT_H;
+            }
             bbox = fz_irect_from_rect(fz_make_rect(0, 0, (float)pw, (float)ph));
             if (bbox.x1 - bbox.x0 != pw) pw = bbox.x1 - bbox.x0;
             if (bbox.y1 - bbox.y0 != ph) ph = bbox.y1 - bbox.y0;
@@ -2736,8 +2755,8 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
         fz_clear_pixmap_with_value(ctx, pix, 0xFF);
         if (is_pdf) {
             float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
-            float sx = (float)CONTENT_W / bw, sy = (float)CONTENT_H / bh;
-            float scale = sx < sy ? sx : sy;
+            float scale = pdf_page_scale(rect, a->pdf_zoom);
+            if (scale <= 0.0f) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
             fz_matrix m = fz_scale(scale, scale);
             m.e = (float)pw / 2.0f - (rect.x0 + bw / 2.0f) * scale;
             m.f = (float)ph / 2.0f - (rect.y0 + bh / 2.0f) * scale;
@@ -2786,6 +2805,9 @@ static int render_reader_page(App *a) {
 
 static void prefetch_neighbor(App *a) {
     if (a->mode != MODE_READER || !a->doc) return;
+    /* Con zoom el pixmap es más grande y el vecino no se ve en pantalla:
+       no gastar CPU ni memoria pre-renderizándolo. */
+    if (a->doc_is_pdf && a->pdf_zoom > 100) return;
     if (a->page_dir >= 0) {
         int p = a->page + 1;
         if (p >= a->total) return;
@@ -3125,6 +3147,8 @@ static void open_book(App *a, int book_index) {
     a->doc_lh = a->line_height;
     a->total = total;
     a->page = page;
+    a->pdf_zoom = 100;
+    a->pdf_scroll_y = 0;
     a->mode = MODE_READER;
     a->page_dir = 1;
     a->prefetch_waiting = 0;
@@ -3176,6 +3200,7 @@ static void reader_goto(App *a, int page) {
     if (page >= a->total) page = a->total - 1;
     if (page == a->page) return;
     a->page = page;
+    a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
     update_chapter(a);
     render_reader_page(a);
@@ -3458,6 +3483,57 @@ static void recycle_tex(App *a, SDL_Texture *tex, int w, int h) {
     a->spare_tex_h = h;
 }
 
+/* Zoom de PDF (Z): cicla 100% (página encajada), 125%, 150% y 200%.
+   Conserva el centro visible de la página al cambiar de nivel. */
+static void pdf_cycle_zoom(App *a) {
+    if (a->mode != MODE_READER || !a->doc) return;
+    if (!a->doc_is_pdf) {
+        show_osd(a, "Zoom sólo en PDF");
+        return;
+    }
+    static const int steps[] = { 100, 125, 150, 200 };
+    int n = (int)(sizeof(steps) / sizeof(steps[0]));
+    int cur = 0;
+    for (int i = 0; i < n; i++)
+        if (steps[i] == a->pdf_zoom) { cur = i; break; }
+    int next = steps[(cur + 1) % n];
+    int old_h = a->page_tex_h;
+    int old_y = a->pdf_scroll_y;
+    if (old_y < 0) old_y = 0;
+    if (old_h > CONTENT_H && old_y > old_h - CONTENT_H) old_y = old_h - CONTENT_H;
+    float center = 0.5f;
+    if (old_h > CONTENT_H)
+        center = ((float)old_y + (float)CONTENT_H / 2.0f) / (float)old_h;
+    a->pdf_zoom = next;
+    a->prefetch_waiting = 0;
+    render_reader_page(a);
+    if (next <= 100) {
+        a->pdf_scroll_y = 0;
+    } else {
+        int maxy = a->page_tex_h > CONTENT_H ? a->page_tex_h - CONTENT_H : 0;
+        int ny = (int)(center * (float)a->page_tex_h - (float)CONTENT_H / 2.0f);
+        if (ny < 0) ny = 0;
+        if (ny > maxy) ny = maxy;
+        a->pdf_scroll_y = ny;
+    }
+    show_osd(a, "Zoom %d%%", next);
+    a->need_redraw = 1;
+}
+
+/* Scroll vertical del PDF ampliado. Devuelve 1 si consumió la tecla. */
+static int pdf_scroll_vertical(App *a, int dy) {
+    if (!a->doc_is_pdf || a->pdf_zoom <= 100) return 0;
+    int maxy = a->page_tex_h > CONTENT_H ? a->page_tex_h - CONTENT_H : 0;
+    int ny = a->pdf_scroll_y + dy;
+    if (ny < 0) ny = 0;
+    if (ny > maxy) ny = maxy;
+    if (ny != a->pdf_scroll_y) {
+        a->pdf_scroll_y = ny;
+        a->need_redraw = 1;
+    }
+    return 1;
+}
+
 static void reader_next(App *a) {
     if (!a->doc || a->page >= a->total - 1) return;
     if (a->next_tex && a->next_page == a->page + 1) {
@@ -3478,6 +3554,7 @@ static void reader_next(App *a) {
         render_reader_page(a);
     }
     a->page_dir = 1;
+    a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
     update_chapter(a);
     save_progress(a);
@@ -3504,6 +3581,7 @@ static void reader_prev(App *a) {
         render_reader_page(a);
     }
     a->page_dir = -1;
+    a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
     update_chapter(a);
     save_progress(a);
@@ -4021,12 +4099,33 @@ static void draw_reader(App *a) {
     SDL_RenderClear(a->ren);
     if (a->page_tex) {
         if (a->doc_is_pdf) {
-            /* El pixmap del PDF ya viene encajado en CONTENT_W x CONTENT_H:
-               se dibuja a tamaño real centrado, sin estirarlo. */
+            /* El pixmap del PDF viene encajado (o ampliado por zoom): se
+               muestra recortado a la ventana de lectura. Si entra en un eje
+               se centra; si no, se desplaza/recorta en ese eje. */
             int w = a->page_tex_w, h = a->page_tex_h;
-            SDL_Rect dst = { PAGE_X + (CONTENT_W - w) / 2,
-                             PAGE_Y + (CONTENT_H - h) / 2, w, h };
-            SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
+            int sy = a->pdf_scroll_y;
+            int maxy = h > CONTENT_H ? h - CONTENT_H : 0;
+            if (sy < 0) sy = 0;
+            if (sy > maxy) sy = maxy;
+            SDL_Rect src = {0, 0, w, h};
+            SDL_Rect dst = {PAGE_X, PAGE_Y, w, h};
+            if (w > CONTENT_W) {
+                src.x = (w - CONTENT_W) / 2;
+                src.w = CONTENT_W;
+                dst.x = PAGE_X;
+                dst.w = CONTENT_W;
+            } else {
+                dst.x = PAGE_X + (CONTENT_W - w) / 2;
+            }
+            if (h > CONTENT_H) {
+                src.y = sy;
+                src.h = CONTENT_H;
+                dst.y = PAGE_Y;
+                dst.h = CONTENT_H;
+            } else {
+                dst.y = PAGE_Y + (CONTENT_H - h) / 2;
+            }
+            SDL_RenderCopy(a->ren, a->page_tex, &src, &dst);
         } else {
             SDL_Rect dst = { PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
             SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
@@ -4356,10 +4455,19 @@ static void draw_sidebar(App *a) {
         { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
         { IC_CLOCK, "Reloj", "H" }, { IC_POWER, "Apagar", "Q" }
     };
+    static const SideKey reader_pdf_keys[] = {
+        { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Zoom", "Z" },
+        { IC_MOVE, "Scroll", "↑↓" }, { IC_SUN, "Brillo", "[ ]" },
+        { IC_THEME, "Tema", "T" }, { IC_WIFI, "WiFi", "W" },
+        { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
+        { IC_CLOCK, "Reloj", "H" }, { IC_POWER, "Apagar", "Q" }
+    };
     const SideKey *keys;
     int nkeys;
     if (a->mode == MODE_LIBRARY) {
         keys = lib_keys; nkeys = (int)(sizeof(lib_keys) / sizeof(lib_keys[0]));
+    } else if (a->doc_is_pdf) {
+        keys = reader_pdf_keys; nkeys = (int)(sizeof(reader_pdf_keys) / sizeof(reader_pdf_keys[0]));
     } else {
         keys = reader_keys; nkeys = (int)(sizeof(reader_keys) / sizeof(reader_keys[0]));
     }
@@ -4380,7 +4488,8 @@ static void draw_sidebar(App *a) {
 static int sidebar_cache_matches(App *a) {
     if (!a->sidebar_tex || !a->sidebar_valid) return 0;
     if (a->sidebar_w != WIN_W || a->sidebar_h != WIN_H) return 0;
-    if (a->sb_mode != a->mode || a->sb_theme != a->theme) return 0;
+    if (a->sb_mode != a->mode || a->sb_theme != a->theme ||
+        a->sb_pdf != (a->mode == MODE_READER && a->doc_is_pdf)) return 0;
     int sb_wifi_now = a->wifi_up + (a->wifi_searching ? 2 : 0);
     if (a->sb_present != a->battery_present || a->sb_pct != a->battery_pct ||
         a->sb_charging != a->battery_charging || a->sb_ac != a->ac_state ||
@@ -4429,6 +4538,7 @@ static void draw_sidebar_cached(App *a) {
         a->sidebar_valid = 1;
         a->sb_mode = a->mode;
         a->sb_theme = a->theme;
+        a->sb_pdf = (a->mode == MODE_READER && a->doc_is_pdf);
         a->sb_present = a->battery_present;
         a->sb_pct = a->battery_pct;
         a->sb_charging = a->battery_charging;
@@ -4752,10 +4862,17 @@ static void handle_key(App *a, SDL_Keycode k) {
     }
 
     /* lector */
-    if (k == SDLK_RIGHT || k == SDLK_DOWN || k == SDLK_SPACE || k == SDLK_PAGEDOWN || is_enter(k))
+    if (a->doc_is_pdf && a->pdf_zoom > 100 &&
+        (k == SDLK_UP || k == SDLK_DOWN)) {
+        /* PDF ampliado: ↑/↓ desplazan la página; el cambio de página queda
+           en ←/→, Espacio, PageUp/PageDown y Enter. */
+        pdf_scroll_vertical(a, k == SDLK_UP ? -88 : 88);
+    } else if (k == SDLK_RIGHT || k == SDLK_DOWN || k == SDLK_SPACE || k == SDLK_PAGEDOWN || is_enter(k))
         reader_next(a);
     else if (k == SDLK_LEFT || k == SDLK_UP || k == SDLK_BACKSPACE || k == SDLK_PAGEUP)
         reader_prev(a);
+    else if (k == SDLK_z)
+        pdf_cycle_zoom(a);
     else if (k == SDLK_ESCAPE)
         reader_to_library(a);
     else if (k == SDLK_w)

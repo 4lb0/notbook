@@ -80,6 +80,7 @@ En la netbook todo se maneja por teclado, sin mouse ni cursor. Atajos principale
 | Biblioteca | `←` `→` `↑` `↓`, `PageUp`/`PageDown`, `Home`/`End` | Mover selección en la grilla 4×2 |
 | Biblioteca | `Enter`, `B`, `S`, `W`, `R`, `T`, `A`, `[` `]`, `H`, `Q` | Abrir, buscar, sincronizar, WiFi, recargar, tema, ajustes, brillo, reloj, apagar |
 | Lector | `→` `↓` `Espacio` `PageDown` `Enter` / `←` `↑` `PageUp` `Backspace` | Página siguiente / anterior |
+| Lector PDF | `Z`; con zoom `↑`/`↓` | Ciclar zoom 100–200%; scroll vertical de la página |
 | Lector | `Esc`, `,`/`.`, `L`, `T`, `G`, `C`, `W`, `H`, `Q` | Biblioteca, tamaño de texto, interlineado, tema, ir a página, capítulos, WiFi, reloj, apagar |
 | Diálogos | `W` | Elegir red, guardar contraseña visible, **Borrar red guardada** o **Apagar WiFi** |
 | Diálogos | `G` / `C` / `Q` | Ir a página / capítulos / confirmar apagado (`S` suspende) |
