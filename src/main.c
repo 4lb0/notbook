@@ -86,6 +86,8 @@
 #define DISK_BIN "/usr/local/bin/notbook-disk"
 #define WIFI_BIN "/usr/local/bin/notbook-wifi"
 #define IMPORT_BIN "/usr/local/bin/notbook-import-usb"
+#define TIMESYNC_BIN "/usr/local/bin/notbook-timesync"
+#define NOTBOOK_TZ "ART3" /* Argentina UTC-3 (POSIX invierte el signo) */
 #define IMPORT_STAMP RUN_DIR "/usb-imported"
 #define SYNC_URL_FILE RUN_DIR "/sync_url"
 #define DEFAULT_SYNC_URL "rsync://10.0.2.2:8730/ebooks/"
@@ -99,6 +101,7 @@
 #define USB_POLL_MS 5000
 #define LOW_BATTERY_PCT 10
 #define OSD_MS 1600
+#define ADJUST_DEBOUNCE_MS 300
 
 #define FONT_UI "/usr/share/fonts/inter/InterVariable.ttf"
 #define FONT_SERIF_R "/usr/share/fonts/merriweather/Merriweather-Regular.otf"
@@ -177,6 +180,7 @@ enum { MODE_LIBRARY = 0, MODE_READER = 1 };
 enum { MODAL_NONE = 0, MODAL_SYNC, MODAL_NOTICE, MODAL_CONFIRM_POWER,
        MODAL_WIFI_LIST, MODAL_WIFI_PASS, MODAL_WIFI_SAVED, MODAL_GOTO_PAGE,
        MODAL_CHAPTERS, MODAL_SYNC_URL };
+enum { ADJUST_NONE = 0, ADJUST_FONT_SIZE, ADJUST_LINE_HEIGHT };
 
 typedef struct {
     SDL_Window *win;
@@ -237,6 +241,13 @@ typedef struct {
     /* Tipografía del lector (v2: tamaño e interlineado ajustables) */
     int font_size;
     int line_height;
+    /* Ajuste diferido con debounce: los valores reales recién se actualizan
+       al vencer el plazo; hasta entonces se muestra el valor pendiente. */
+    int adjust_pending;
+    int adjust_last_kind;
+    int pending_font_size;
+    int pending_line_height;
+    Uint32 adjust_deadline_ms;
 
     /* Ir a página (G) y lista de capítulos (C) */
     char goto_buf[16];
@@ -262,6 +273,12 @@ typedef struct {
     int sidebar_valid;
     int sb_mode, sb_theme, sb_present, sb_pct, sb_charging, sb_ac, sb_wifi;
     char sb_ip[32];
+    int sb_clock_on;
+    char sb_clock_date[16], sb_clock_time[16];
+
+    /* Reloj local opcional en la barra lateral (tecla F) */
+    int clock_show;
+    char clock_date[16], clock_time[16];
 
     /* Caché en memoria de documentos abiertos recientemente (cambio de libro) */
     DocCacheEnt doc_cache[2];
@@ -1338,6 +1355,37 @@ static pid_t spawn_async(const char *path, const char *arg) {
     return pid;
 }
 
+/* Proceso desacoplado en segundo plano (NTP): sin stdio ni fds heredados
+   de SDL/evdev para no retener recursos de la UI. */
+static pid_t spawn_detached(const char *path) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setsid();
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+            dup2(fd, STDIN_FILENO);
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > 2) close(fd);
+        }
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd < 0 || maxfd > 256) maxfd = 256;
+        for (int i = 3; i < (int)maxfd; i++) close(i);
+        execl(path, path, (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+/* Sincronización de hora sólo con AC y WiFi ya conectado; el script hace
+   lock/throttle y ntpd corre con timeout para no martillar la red. */
+static void timesync_try(App *a) {
+    if (!a || !a->ac_state || !a->wifi_up) return;
+    if (spawn_detached(TIMESYNC_BIN) > 0)
+        logmsg("hora: sincronización NTP en segundo plano");
+}
+
 static void update_power_state(App *a, int force) {
     int old_present = a->battery_present, old_pct = a->battery_pct;
     int old_charging = a->battery_charging, old_wifi = a->wifi_up;
@@ -1366,6 +1414,8 @@ static void update_power_state(App *a, int force) {
                   (old_charging != a->battery_charging) || (old_wifi != a->wifi_up) ||
                   (old_ac != a->ac_state) || strcmp(old_ip, a->net_ip) != 0;
     if (force || changed) a->need_redraw = 1;
+    /* Recién enchufada con WiFi ya activo: intentar sincronizar la hora. */
+    if (plugged && old_ac == 0 && a->wifi_up) timesync_try(a);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1469,8 +1519,9 @@ static void load_progress(Book *b) {
 
 static void save_settings(App *a) {
     char buf[160];
-    int n = snprintf(buf, sizeof buf, "{\"theme\":%d,\"font_size\":%d,\"line_height\":%d}\n",
-                     a->theme, a->font_size, a->line_height);
+    int n = snprintf(buf, sizeof buf,
+                     "{\"theme\":%d,\"font_size\":%d,\"line_height\":%d,\"clock\":%d}\n",
+                     a->theme, a->font_size, a->line_height, a->clock_show);
     write_atomic(SETTINGS_FILE, buf, n);
     a->dirty = 1;
 }
@@ -1480,6 +1531,7 @@ static void load_settings(App *a) {
     a->theme = 0;
     a->font_size = 18;
     a->line_height = 175;
+    a->clock_show = 0; /* oculta por defecto; compatible con settings viejos */
     if (read_file(SETTINGS_FILE, buf, sizeof buf) > 0) {
         long long v = 0;
         if (parse_json_long(buf, "theme", &v) == 0 && v >= 0 && v < 4) a->theme = (int)v;
@@ -1487,7 +1539,14 @@ static void load_settings(App *a) {
             a->font_size = (int)v;
         if (parse_json_long(buf, "line_height", &v) == 0 && v >= 120 && v <= 200)
             a->line_height = (int)v;
+        if (parse_json_long(buf, "clock", &v) == 0 && (v == 0 || v == 1))
+            a->clock_show = (int)v;
     }
+    a->pending_font_size = a->font_size;
+    a->pending_line_height = a->line_height;
+    a->adjust_pending = 0;
+    a->adjust_last_kind = ADJUST_NONE;
+    a->adjust_deadline_ms = 0;
     snprintf(a->sync_url, sizeof a->sync_url, "%s", DEFAULT_SYNC_URL);
     char ubuf[256];
     if (read_file(SYNC_URL_FILE, ubuf, sizeof ubuf) > 0) {
@@ -2393,6 +2452,7 @@ static void wifi_connect_saved(App *a) {
     a->modal = MODAL_NONE;
     if (rc == 0) {
         update_power_state(a, 1);
+        timesync_try(a);
         char body[512];
         if (a->net_ip[0])
             snprintf(body, sizeof body,
@@ -2430,6 +2490,7 @@ static void wifi_button_on(App *a) {
     a->modal = MODAL_NONE;
     update_power_state(a, 1);
     if (rc == 0) {
+        timesync_try(a);
         if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
         else show_osd(a, "WiFi conectado");
     } else {
@@ -2495,6 +2556,7 @@ static void wifi_boot_connect(App *a) {
     update_power_state(a, 1);
     if (rc == 0) {
         load_saved_wifi(a);
+        timesync_try(a);
         if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
         else show_osd(a, "WiFi conectado");
         a->need_redraw = 1;
@@ -2816,39 +2878,100 @@ static void reader_relayout(App *a) {
     open_book(a, idx);
 }
 
-static void adjust_font_size(App *a, int delta) {
-    int ns = a->font_size + delta;
-    if (ns < 10) ns = 10;
-    if (ns > 28) ns = 28;
-    if (ns == a->font_size) {
-        show_osd(a, "Texto %d", a->font_size);
-        return;
-    }
+static void reader_adjust_discard(App *a) {
+    a->adjust_pending = 0;
+    a->adjust_last_kind = ADJUST_NONE;
+    a->adjust_deadline_ms = 0;
+    a->pending_font_size = a->font_size;
+    a->pending_line_height = a->line_height;
+}
+
+static void apply_pending_adjust(App *a) {
+    if (!a->adjust_pending) return;
+    int target_fs = a->pending_font_size;
+    int target_lh = a->pending_line_height;
+    int kind = a->adjust_last_kind;
+    a->adjust_pending = 0;
+    a->adjust_last_kind = ADJUST_NONE;
+    a->adjust_deadline_ms = 0;
+    if (a->mode != MODE_READER || !a->doc) return;
+    if (target_fs == a->font_size && target_lh == a->line_height) return;
     char b[32];
-    snprintf(b, sizeof b, "%d px", ns);
-    show_busy(a, "Cambiando tamaño de texto", b);
-    a->font_size = ns;
+    if (kind == ADJUST_LINE_HEIGHT) {
+        snprintf(b, sizeof b, "%.2f", (double)target_lh / 100.0);
+        show_busy(a, "Cambiando interlineado", b);
+    } else {
+        snprintf(b, sizeof b, "%d px", target_fs);
+        show_busy(a, "Cambiando tamaño de texto", b);
+    }
+    a->font_size = target_fs;
+    a->line_height = target_lh;
     save_settings(a);
     reader_relayout(a);
     clear_busy(a);
-    show_osd(a, "Texto %d", a->font_size);
+    if (kind == ADJUST_LINE_HEIGHT)
+        show_osd(a, "Interlineado %.2f", (double)a->line_height / 100.0);
+    else
+        show_osd(a, "Texto %d", a->font_size);
+}
+
+static int is_reader_adjust_key(SDL_Keycode k) {
+    return k == SDLK_l || k == SDLK_MINUS || k == SDLK_KP_MINUS ||
+           k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS;
+}
+
+static void adjust_font_size(App *a, int delta) {
+    if (a->mode != MODE_READER || !a->doc) return;
+    int base = a->adjust_pending ? a->pending_font_size : a->font_size;
+    int ns = base + delta;
+    if (ns < 10) ns = 10;
+    if (ns > 28) ns = 28;
+    if (ns == base) {
+        show_osd(a, "Texto %d", base);
+        return;
+    }
+    if (!a->adjust_pending) {
+        a->pending_font_size = a->font_size;
+        a->pending_line_height = a->line_height;
+    }
+    a->pending_font_size = ns;
+    a->adjust_last_kind = ADJUST_FONT_SIZE;
+    if (a->pending_font_size == a->font_size &&
+        a->pending_line_height == a->line_height) {
+        a->adjust_pending = 0;
+        a->adjust_deadline_ms = 0;
+    } else {
+        a->adjust_pending = 1;
+        a->adjust_deadline_ms = SDL_GetTicks() + ADJUST_DEBOUNCE_MS;
+    }
+    show_osd(a, "Texto %d", ns);
 }
 
 static void cycle_line_height(App *a) {
+    if (a->mode != MODE_READER || !a->doc) return;
     static const int steps[] = { 130, 145, 160, 175 };
     int n = (int)(sizeof(steps) / sizeof(steps[0]));
+    int base = a->adjust_pending ? a->pending_line_height : a->line_height;
     int next = steps[0];
     for (int i = 0; i < n; i++) {
-        if (steps[i] == a->line_height) { next = steps[(i + 1) % n]; break; }
+        if (steps[i] == base) { next = steps[(i + 1) % n]; break; }
     }
-    char b[32];
-    snprintf(b, sizeof b, "%.2f", (double)next / 100.0);
-    show_busy(a, "Cambiando interlineado", b);
-    a->line_height = next;
-    save_settings(a);
-    reader_relayout(a);
-    clear_busy(a);
-    show_osd(a, "Interlineado %.2f", (double)a->line_height / 100.0);
+    if (next == base) return;
+    if (!a->adjust_pending) {
+        a->pending_font_size = a->font_size;
+        a->pending_line_height = a->line_height;
+    }
+    a->pending_line_height = next;
+    a->adjust_last_kind = ADJUST_LINE_HEIGHT;
+    if (a->pending_font_size == a->font_size &&
+        a->pending_line_height == a->line_height) {
+        a->adjust_pending = 0;
+        a->adjust_deadline_ms = 0;
+    } else {
+        a->adjust_pending = 1;
+        a->adjust_deadline_ms = SDL_GetTicks() + ADJUST_DEBOUNCE_MS;
+    }
+    show_osd(a, "Interlineado %.2f", (double)next / 100.0);
 }
 
 static void recycle_tex(App *a, SDL_Texture *tex, int w, int h) {
@@ -3481,7 +3604,8 @@ typedef struct {
 enum {
     IC_NONE = 0, IC_PAGE, IC_TEXT, IC_LINE, IC_SUN, IC_THEME, IC_NOTES,
     IC_GOTO, IC_CHAPTERS, IC_POWER, IC_MOVE, IC_READ, IC_SEARCH, IC_SYNC,
-    IC_WIFI, IC_CLOSE, IC_CURSOR, IC_ENTER, IC_BACKSPACE, IC_SETTINGS
+    IC_WIFI, IC_CLOSE, IC_CURSOR, IC_ENTER, IC_BACKSPACE, IC_SETTINGS,
+    IC_CLOCK
 };
 
 static void ic_line(SDL_Renderer *r, int x1, int y1, int x2, int y2, SDL_Color c) {
@@ -3590,6 +3714,11 @@ static void draw_icon_box(App *a, int icon, int x, int y) {
         ic_arc(a->ren, cx, cy + 1, 6, -60, 240, c);
         ic_line(a->ren, cx, y + 2, cx, y + 9, c);
         break;
+    case IC_CLOCK:
+        ic_circle(a->ren, cx, cy, 6, c);
+        ic_line(a->ren, cx, cy, cx, cy - 4, c);
+        ic_line(a->ren, cx, cy, cx + 3, cy + 1, c);
+        break;
     case IC_MOVE:
         ic_arrow(a->ren, cx, cy, cx, y + 2, c);
         ic_arrow(a->ren, cx, cy, cx, y + 16, c);
@@ -3665,6 +3794,24 @@ static void draw_shortcut_row(App *a, int x, int y, int w, int icon, const char 
     draw_text(a, a->f_tiny, key, t->muted, x + w - 12, y + 3, 28, 2);
 }
 
+/* Fecha/hora local con el huso configurado (sin tzdata: POSIX TZ ART3). */
+static void clock_refresh(App *a, time_t now) {
+    char date[16] = "", tim[16] = "";
+    if (a->clock_show) {
+        struct tm tmv;
+        if (localtime_r(&now, &tmv)) {
+            snprintf(date, sizeof date, "%02d/%02d/%04d",
+                     tmv.tm_mday, tmv.tm_mon + 1, tmv.tm_year + 1900);
+            snprintf(tim, sizeof tim, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        }
+    }
+    if (strcmp(date, a->clock_date) != 0 || strcmp(tim, a->clock_time) != 0) {
+        snprintf(a->clock_date, sizeof a->clock_date, "%s", date);
+        snprintf(a->clock_time, sizeof a->clock_time, "%s", tim);
+        a->need_redraw = 1;
+    }
+}
+
 static void draw_sidebar(App *a) {
     Theme *t = &a->themes[a->theme];
     int x = SIDEBAR_X, y = 12, w = SIDEBAR_W, h = 576;
@@ -3720,14 +3867,14 @@ static void draw_sidebar(App *a) {
         { IC_MOVE, "Mover", "←→" }, { IC_READ, "Leer", "Enter" },
         { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" }, { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
         { IC_SUN, "Brillo", "[ ]" }, { IC_SETTINGS, "Ajustes", "A" },
-        { IC_POWER, "Apagar", "Q" }
+        { IC_CLOCK, "Reloj", "F" }, { IC_POWER, "Apagar", "Q" }
     };
     static const SideKey reader_keys[] = {
         { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
         { IC_LINE, "Interlineado", "L" }, { IC_SUN, "Brillo", "[ ]" },
         { IC_THEME, "Tema", "T" }, { IC_WIFI, "WiFi", "W" },
         { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
-        { IC_POWER, "Apagar", "Q" }
+        { IC_CLOCK, "Reloj", "F" }, { IC_POWER, "Apagar", "Q" }
     };
     const SideKey *keys;
     int nkeys;
@@ -3739,6 +3886,11 @@ static void draw_sidebar(App *a) {
     int ry = 226;
     for (int i = 0; i < nkeys; i++) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
+    }
+    if (a->clock_show) {
+        /* Debajo de Apagar, entre la última fila (termina ~487) y versión. */
+        draw_text(a, a->f_small, a->clock_date, t->muted, cx, 491, 0, 1);
+        draw_text(a, a->f_med_b, a->clock_time, t->fg, cx, 506, 0, 1);
     }
     fill_round_rect(a->ren, x + 14, 538, w - 28, 1, 0, t->border, 255);
     draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 544, 0, 1);
@@ -3755,6 +3907,11 @@ static int sidebar_cache_matches(App *a) {
         a->sb_wifi != sb_wifi_now)
         return 0;
     if (strcmp(a->sb_ip, a->net_ip) != 0) return 0;
+    if (a->sb_clock_on != a->clock_show) return 0;
+    if (a->clock_show &&
+        (strcmp(a->sb_clock_date, a->clock_date) != 0 ||
+         strcmp(a->sb_clock_time, a->clock_time) != 0))
+        return 0;
     return 1;
 }
 
@@ -3798,6 +3955,9 @@ static void draw_sidebar_cached(App *a) {
         a->sb_ac = a->ac_state;
         a->sb_wifi = a->wifi_up + (a->wifi_searching ? 2 : 0);
         snprintf(a->sb_ip, sizeof a->sb_ip, "%s", a->net_ip);
+        a->sb_clock_on = a->clock_show;
+        snprintf(a->sb_clock_date, sizeof a->sb_clock_date, "%s", a->clock_date);
+        snprintf(a->sb_clock_time, sizeof a->sb_clock_time, "%s", a->clock_time);
     }
     SDL_Rect src = { SIDEBAR_X, 12, SIDEBAR_W, 576 };
     SDL_Rect dst = src;
@@ -3833,7 +3993,32 @@ static void move_sel(App *a, int delta) {
 
 static int is_enter(SDL_Keycode k) { return k == SDLK_RETURN || k == SDLK_KP_ENTER; }
 
+/* Las teclas modificadoras (Shift para sacar '+', etc.) no son una acción:
+   si llegan durante un debounce no deben aplicar el pendiente ni avanzar. */
+static int is_modifier_key(SDL_Keycode k) {
+    switch (k) {
+    case SDLK_LSHIFT: case SDLK_RSHIFT:
+    case SDLK_LCTRL: case SDLK_RCTRL:
+    case SDLK_LALT: case SDLK_RALT:
+    case SDLK_LGUI: case SDLK_RGUI:
+    case SDLK_CAPSLOCK: case SDLK_NUMLOCKCLEAR: case SDLK_SCROLLLOCK:
+    case SDLK_MODE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void toggle_clock(App *a) {
+    a->clock_show = !a->clock_show;
+    clock_refresh(a, time(NULL));
+    save_settings(a);
+    a->sidebar_valid = 0; /* invalidar caché de sidebar y redibujar ya */
+    request_frame(a);
+}
+
 static void handle_key(App *a, SDL_Keycode k) {
+    if (is_modifier_key(k)) return;
     if (a->modal != MODAL_NONE) {
         if (a->modal == MODAL_CONFIRM_POWER) {
             if (is_enter(k) || k == SDLK_y) {
@@ -4010,6 +4195,18 @@ static void handle_key(App *a, SDL_Keycode k) {
         return;
     }
 
+    /* Otra tecla en el lector durante el debounce de tipografía: Esc cancela
+       el cambio pendiente al salir; cualquier otra tecla lo aplica antes de
+       procesarse, para no dejar pendientes cruzando modos o modales. */
+    if (a->mode == MODE_READER && a->adjust_pending && !is_reader_adjust_key(k)) {
+        if (k == SDLK_ESCAPE) {
+            reader_adjust_discard(a);
+        } else {
+            apply_pending_adjust(a);
+            if (a->modal != MODAL_NONE) return;
+        }
+    }
+
     if (a->mode == MODE_LIBRARY) {
         if (a->search_active) {
             if (k == SDLK_ESCAPE) {
@@ -4067,9 +4264,10 @@ static void handle_key(App *a, SDL_Keycode k) {
             if (a->nfiltered > 0) snprintf(keep, sizeof keep, "%s", a->books[a->filtered[a->sel]].id);
             rescan_library(a, keep);
             show_osd(a, "Biblioteca recargada: %d libros", a->nbooks);
-        } else if (k == SDLK_q) modal_confirm_power(a);
-        else if (k == SDLK_LEFTBRACKET || k == SDLK_MINUS) adjust_brightness(a, -10);
-        else if (k == SDLK_RIGHTBRACKET || k == SDLK_EQUALS || k == SDLK_PLUS) adjust_brightness(a, 10);
+        } else if (k == SDLK_f) toggle_clock(a);
+        else if (k == SDLK_q) modal_confirm_power(a);
+        else if (k == SDLK_LEFTBRACKET || k == SDLK_MINUS || k == SDLK_KP_MINUS) adjust_brightness(a, -10);
+        else if (k == SDLK_RIGHTBRACKET || k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS) adjust_brightness(a, 10);
         return;
     }
 
@@ -4088,12 +4286,14 @@ static void handle_key(App *a, SDL_Keycode k) {
         open_chapter_list(a);
     else if (k == SDLK_l)
         cycle_line_height(a);
-    else if (k == SDLK_MINUS)
+    else if (k == SDLK_MINUS || k == SDLK_KP_MINUS)
         adjust_font_size(a, -1);
-    else if (k == SDLK_EQUALS || k == SDLK_PLUS)
+    else if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)
         adjust_font_size(a, 1);
     else if (k == SDLK_t)
         toggle_theme(a);
+    else if (k == SDLK_f)
+        toggle_clock(a);
     else if (k == SDLK_q)
         modal_confirm_power(a);
     else if (k == SDLK_LEFTBRACKET)
@@ -4256,6 +4456,7 @@ static int save_frame_bmp(App *a, const char *path) {
 
 static int do_snapshot(App *a, const char *state, int theme, int page, int book, const char *path) {
     if (theme >= 0 && theme < 4) a->theme = theme;
+    clock_refresh(a, time(NULL));
     /* Estado de energía simulado para el preview si no hay sysfs */
     if (!a->battery_present) {
         a->battery_present = 1;
@@ -4310,14 +4511,18 @@ static int do_snapshot(App *a, const char *state, int theme, int page, int book,
 int main(int argc, char **argv) {
     const char *shot_path = NULL;
     const char *shot_state = "library";
-    int shot_theme = -1, shot_page = 0, shot_book = 0;
+    int shot_theme = -1, shot_page = 0, shot_book = 0, shot_clock = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot_path = argv[++i];
         else if (!strcmp(argv[i], "--state") && i + 1 < argc) shot_state = argv[++i];
         else if (!strcmp(argv[i], "--theme") && i + 1 < argc) shot_theme = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--page") && i + 1 < argc) shot_page = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--book") && i + 1 < argc) shot_book = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--clock") && i + 1 < argc) shot_clock = atoi(argv[++i]);
     }
+    /* Hora local argentina UTC-3 sin tzdata: ART3 (POSIX: UTC = local + 3). */
+    setenv("TZ", NOTBOOK_TZ, 1);
+    tzset();
     App app;
     memset(&app, 0, sizeof app);
     app.cur_book = -1;
@@ -4329,6 +4534,8 @@ int main(int argc, char **argv) {
     ensure_dirs();
     init_themes(&app);
     load_settings(&app);
+    if (shot_clock >= 0) app.clock_show = shot_clock != 0;
+    clock_refresh(&app, time(NULL));
     load_saved_wifi(&app);
     if (init_sdl(&app) != 0) return 1;
     if (!app.snapshot) {
@@ -4427,6 +4634,16 @@ int main(int argc, char **argv) {
     Uint32 next_btn_ms = 0;
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
+        if (app.adjust_pending) {
+            if (app.mode != MODE_READER || !app.doc) {
+                reader_adjust_discard(&app);
+            } else if (app.modal == MODAL_NONE &&
+                       (Sint32)(now - app.adjust_deadline_ms) >= 0) {
+                apply_pending_adjust(&app);
+                now = SDL_GetTicks();
+            }
+        }
+        if (app.clock_show) clock_refresh(&app, time(NULL));
         reap_children(&app);
         if (g_power_changed) {
             g_power_changed = 0;
@@ -4562,12 +4779,25 @@ int main(int argc, char **argv) {
         Sint32 pd = (Sint32)(app.next_power_ms - now);
         if (pd < 0) pd = 0;
         if ((Uint32)pd < timeout) timeout = (Uint32)pd;
+        if (app.clock_show) {
+            /* Próximo cambio de minuto; oculta no agrega wakeups. */
+            time_t wall = time(NULL);
+            int rem = 60 - (int)(((wall % 60) + 60) % 60);
+            Uint32 d = (Uint32)rem * 1000u;
+            if (d < timeout) timeout = d;
+        }
         if (app.ac_state && app.dirty) {
             Uint32 d = FLUSH_INTERVAL_MS - (now - app.last_flush_ms);
             if (d < timeout) timeout = d;
         }
         if (app.prefetch_waiting) {
             Sint32 d = (Sint32)(app.prefetch_at - now);
+            if (d < 0) d = 0;
+            if ((Uint32)d < timeout) timeout = (Uint32)d;
+        }
+        if (app.adjust_pending && app.mode == MODE_READER && app.doc &&
+            app.modal == MODAL_NONE) {
+            Sint32 d = (Sint32)(app.adjust_deadline_ms - now);
             if (d < 0) d = 0;
             if ((Uint32)d < timeout) timeout = (Uint32)d;
         }
@@ -4589,6 +4819,7 @@ int main(int argc, char **argv) {
     }
 
     logmsg("saliendo");
+    if (app.adjust_pending) reader_adjust_discard(&app);
     if (app.mode == MODE_READER && app.doc) save_progress(&app);
     if (flush_now(&app) != 0) sync();
     close_reader_doc(&app);

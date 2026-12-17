@@ -104,7 +104,8 @@ La app ocupa pantalla completa con lienzo lógico 1024×600 y `SDL_RenderSetLogi
 #### Modos y biblioteca
 
 - **Biblioteca:** grilla 4×2 de portadas 100×150, búsqueda por título/autor insensible a acentos (plegado UTF-8), orden por lectura reciente y luego alfabético. La barra lateral muestra estado de energía/WiFi, versión y build id, y atajos.
-- **Lector:** MuPDF maqueta el EPUB con CSS propio que fuerza Merriweather, color de texto y de fondo con `!important` y `line-height` configurable. El área de lectura es de 700×528 px a 1024×600. Ajustes persistidos: tema (0 Sepia por defecto, 1 Claro, 2 Noche, 3 Ámbar), tamaño de fuente 10–28 (18 por defecto) e interlineado 120–200 (175 por defecto).
+- **Lector:** MuPDF maqueta el EPUB con CSS propio que fuerza Merriweather, color de texto y de fondo con `!important` y `line-height` configurable. El área de lectura es de 700×528 px a 1024×600. Ajustes persistidos: tema (0 Sepia por defecto, 1 Claro, 2 Noche, 3 Ámbar), tamaño de fuente 10–28 (18 por defecto), interlineado 120–200 (175 por defecto) y visibilidad del reloj (`clock`, 0 oculta por defecto; compatible con `settings.json` sin esa clave).
+- **Reloj y huso:** la tecla `F` (biblioteca fuera de búsqueda y lector) muestra u oculta fecha (`dd/mm/aaaa`) y hora local (`HH:MM`) debajo de `Apagar` en la barra lateral; el estado se persiste en `settings.json` y la caché de sidebar compara visibilidad/fecha/hora. La hora usa el huso argentino UTC-3 sin `tzdata`: la app fija `TZ=ART3` con `setenv`/`tzset`, `/etc/TZ` también contiene `ART3` (en POSIX `ART3` equivale a UTC-3). Cuando el reloj está visible el `poll()` despierta al próximo minuto; oculto no agrega wakeups.
 - **Sin notas:** el lector de notas se eliminó en `9390b22`; no hay UI, atajos ni `/data/notes`.
 
 #### Bucle de eventos y ahorro de CPU
@@ -159,6 +160,7 @@ El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `bright
 - **Botón físico:** el slide apaga WLAD (GPIO `0x4b8` bit 6) y el EC deja `0x83 = 0x61` (`BUST=0`, `WLAN/BLUE=0`). La app escucha `/dev/rfkill`; al detectar el apagado re-habilita `EC 0x83 | 0x0C` y `WLAD` manteniendo `BUST=0`, espera `hard=0` y hace soft-off ámbar. Mientras `wifi_physical_off` sondea `EC 0x83 bit 4 (BUST)` cada 500 ms; al pasar a 1 reconecta y muestra **Buscando redes…**.
 - **Política de energía:** al arrancar enchufada conecta las redes guardadas; si no hay o falla, abre `W`. Al arrancar con batería queda apagada en ámbar. Si se desenchufa estando prendida, el uevent de `power_supply` dispara un apagado suave una sola vez; después el usuario puede volver a prenderla con el botón o `W` en batería. No hay acción especial al suspender/reanudar.
 - **Selector WiFi (`W`):** `notbook-wifi scan` prende la radio y lista hasta 8 SSID por señal, mostrando el estado actual (`Conectado a «SSID» · IP`, encendido sin conexión o apagado). Al elegir una red se pide contraseña visible con cursor (vacío = red abierta; si ya estaba guardada se precarga); Enter guarda hasta 16 redes en `/run/notbook/wifi.tsv` (`SSID<TAB>PSK`) y conecta específicamente a esa red (`NOTBOOK_WIFI_SSID`) con `wpa_supplicant` + `udhcpc`, escribiendo el SSID activo en `/run/notbook/wifi-current`. `R` vuelve a escanear. El mismo modal permite **Desconectar WiFi** (corta asociación/IP y servicios pero deja la radio disponible para escanear o elegir otra red), **Borrar red guardada** (lista con scroll, Enter/Supr borra) y **Apagar WiFi** (explícito; limpia marcas y bloquea radio).
+- **Sincronización de hora (NTP):** con AC y WiFi conectado (al arranque, al conectar desde `W`, al prender por botón físico o al enchufar con WiFi ya activo) la app lanza en segundo plano `/usr/local/bin/notbook-timesync` con stdio y fds cerrados. El script usa `flock` propio (`/run/notbook-timesync.lock`, distinto del lock de WiFi), marcas de throttle en `/run/notbook` (`timesync.last`/`timesync.ok`: mínimo 120 s entre intentos y 6 h tras un éxito, sin escribir en `/data`), y `timeout 12 ntpd -n -q` de BusyBox contra pares NTP; registra éxito/fallo en `/var/log/notbook-timesync.log`. Si falla no afecta la UI ni la red y se reintenta en una próxima conexión.
 - **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), prende WiFi temporalmente usando las redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; con batería apaga la WiFi al terminar (soft-off ámbar) salvo marca de permanencia, con AC mantiene red y servicios. Al cerrar el modal la app reindexa la biblioteca.
 - **Compartir en red:** `notbook-rsyncd` (módulo `/books` en `/data/books`, puerto 8730) y `notbook-smbd` (Samba, recurso `[books]` en `/data/books`, usuario `notbook`, SMB2, puerto 445) se levantan sólo cuando hay red activa.
 - **Importación USB:** una regla udev (`99-notbook-usb.rules`) y el sondeo cada 5 s en biblioteca llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
@@ -209,6 +211,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 | Biblioteca | `T` | Cambiar tema |
 | Biblioteca | `A` | Editar URL del servidor rsync |
 | Biblioteca | `[` `-` / `]` `=` `+` | Bajar / subir brillo 10 % |
+| Biblioteca | `F` | Mostrar/ocultar fecha y hora |
 | Biblioteca | `Q` | Confirmar apagado |
 | Búsqueda activa | texto, `Backspace` | Escribir / borrar consulta |
 | Búsqueda activa | `Enter` | Abrir resultado seleccionado |
@@ -224,6 +227,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 | Lector | `C` | Lista de capítulos |
 | Lector | `W` | Selector WiFi / escaneo |
 | Lector | `[` / `]` | Bajar / subir brillo 10 % |
+| Lector | `F` | Mostrar/ocultar fecha y hora |
 | Lector | `Q` | Confirmar apagado |
 | Lista WiFi | `↑` `↓`, `Enter`, `R`, `Esc` | Elegir red u opción, aceptar, buscar de nuevo, cerrar |
 | Contraseña WiFi | texto visible, `Backspace`, `Enter`, `Esc` | Escribir, borrar, guardar y conectar, volver a la lista |
