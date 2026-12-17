@@ -127,7 +127,7 @@ Sólo se redibuja cuando hay cambios (`need_redraw`), con temporizadores para OS
 
 #### Orden de búsqueda de cachés y datos
 
-Las cachés derivadas se buscan en `/run/notbook/cache`, `/data/state/cache` y `/usr/share/notbook/cache`. Las portadas se buscan en `/run/notbook/covers`, `/data/state/covers` y `/usr/share/notbook/covers`.
+Las cachés derivadas se buscan en `/run/notbook/cache`, `/data/state/cache` y `/usr/share/notbook/cache`. Las portadas se buscan en `/run/notbook/covers`, `/usr/share/notbook/covers` y `/data/state/covers`. Una portada cacheada o renderizada que sea casi blanca/uniforme (página 0 vacía) se descarta; la app genera un placeholder BMP 100×150 con fondo blanco y la inicial del título en mayúscula (paleta fija de 6 colores rotada por letra), lo guarda en `/run/notbook/covers/<id>.bmp` y lo marca dirty para volcarlo a `/data/state/covers`; `seed` tampoco guarda portadas en blanco.
 
 El índice (`index.tsv`) y las portadas pueden venir precomputados por `seed` en `/usr/share/notbook` (SquashFS). Si un EPUB de `/data/books` coincide en tamaño y mtime con su copia en `/mnt/live/ro/data/books`, la app lo lee directamente desde SquashFS (`src`) sin tocar el HDD, y el log de inicio informa `biblioteca: N libros (M desde squashfs)`.
 

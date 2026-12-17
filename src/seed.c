@@ -257,6 +257,28 @@ static void generate_layout_cache(fz_context *ctx, const char *epub, const char 
     }
 }
 
+/* Rechaza páginas vacías (casi todo blanco o casi uniformes): la app
+   generará el placeholder con la inicial y no se cachea un BMP en blanco. */
+static int pixmap_is_blank(fz_pixmap *pix) {
+    if (!pix || pix->w <= 0 || pix->h <= 0 || pix->n < 3) return 1;
+    long long total = (long long)pix->w * pix->h;
+    long long white = 0, sum_r = 0, sum_g = 0, sum_b = 0, sum_sq = 0;
+    int n = pix->n;
+    for (int y = 0; y < pix->h; y++) {
+        const unsigned char *row = pix->samples + (size_t)y * pix->stride;
+        for (int x = 0; x < pix->w; x++) {
+            unsigned r = row[x * n + 0], g = row[x * n + 1], b = row[x * n + 2];
+            if (r >= 240 && g >= 240 && b >= 240) white++;
+            sum_r += r; sum_g += g; sum_b += b;
+            sum_sq += (long long)r * r + (long long)g * g + (long long)b * b;
+        }
+    }
+    if (white * 1000 >= total * 995) return 1;
+    long long nc = total * 3;
+    long long S = sum_r + sum_g + sum_b;
+    return sum_sq * nc - S * S < 36 * nc * nc;
+}
+
 static void render_cover(fz_context *ctx, const char *epub, const char *out) {
     fz_document *doc = NULL;
     fz_page *page = NULL;
@@ -270,7 +292,7 @@ static void render_cover(fz_context *ctx, const char *epub, const char *out) {
         pix = fz_new_pixmap_from_page(ctx, page,
                 fz_scale((float)COVER_W / 300.0f, (float)COVER_H / 450.0f),
                 fz_device_rgb(ctx), 0);
-        write_bmp(out, pix);
+        if (!pixmap_is_blank(pix)) write_bmp(out, pix);
     } fz_always(ctx) {
         if (pix) fz_drop_pixmap(ctx, pix);
         if (page) fz_drop_page(ctx, page);

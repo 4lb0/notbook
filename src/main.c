@@ -1993,19 +1993,310 @@ static void cover_path(const char *id, char *out, size_t sz) {
     snprintf(out, sz, "%s/%s.bmp", COVERS_DIR, id);
 }
 
-static void load_cover_cache(App *a, Book *b) {
+/* Una página vacía (típica página 0 de EPUB/PDF) renderiza un pixmap casi
+   uniforme o casi todo blanco. Se rechaza para no mostrarla ni cachearla como
+   portada válida. El escaneo es sobre 100x150 píxeles y ocurre una sola vez
+   por portada al cargarla/generarla, nunca por frame. */
+static int surface_is_blank(SDL_Surface *s) {
+    if (!s || s->w <= 0 || s->h <= 0) return 1;
+    if (SDL_LockSurface(s) != 0) return 0;
+    int bpp = s->format->BytesPerPixel;
+    long long total = (long long)s->w * s->h;
+    long long white = 0;
+    long long sum_r = 0, sum_g = 0, sum_b = 0;
+    long long sum_sq = 0;
+    for (int y = 0; y < s->h; y++) {
+        const unsigned char *row = (const unsigned char *)s->pixels + (size_t)y * s->pitch;
+        for (int x = 0; x < s->w; x++) {
+            Uint8 r = 0, g = 0, b = 0;
+            if (bpp == 3) {
+                r = row[x * 3 + 0];
+                g = row[x * 3 + 1];
+                b = row[x * 3 + 2];
+            } else if (bpp == 4) {
+                Uint32 px;
+                memcpy(&px, row + x * 4, sizeof px);
+                SDL_GetRGB(px, s->format, &r, &g, &b);
+            } else {
+                continue;
+            }
+            if (r >= 240 && g >= 240 && b >= 240) white++;
+            sum_r += r; sum_g += g; sum_b += b;
+            sum_sq += (long long)r * r + (long long)g * g + (long long)b * b;
+        }
+    }
+    SDL_UnlockSurface(s);
+    if (white * 1000 >= total * 995) return 1; /* >= 99.5% casi blanco */
+    long long n = total * 3;
+    if (n > 0) {
+        long long S = sum_r + sum_g + sum_b;
+        /* Varianza media de los canales; < 36 => desvío típico < 6. */
+        if (sum_sq * n - S * S < 36 * n * n) return 1;
+    }
+    return 0;
+}
+
+static unsigned cover_utf8_next(const unsigned char **pp) {
+    const unsigned char *p = *pp;
+    unsigned cp;
+    if (!*p) return 0;
+    if (*p < 0x80) { cp = *p++; }
+    else if ((*p & 0xE0) == 0xC0 && p[1]) {
+        cp = ((unsigned)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2;
+    } else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
+        cp = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+        p += 3;
+    } else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+        cp = ((unsigned)(p[0] & 0x07) << 18) | ((unsigned)(p[1] & 0x3F) << 12) |
+             ((unsigned)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+        p += 4;
+    } else { cp = '?'; p++; }
+    *pp = p;
+    return cp;
+}
+
+static void cover_utf8_append(char *out, size_t sz, size_t *o, unsigned cp) {
+    if (cp < 0x80) {
+        if (*o + 1 < sz) out[(*o)++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (*o + 2 < sz) {
+            out[(*o)++] = (char)(0xC0 | (cp >> 6));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp < 0x10000) {
+        if (*o + 3 < sz) {
+            out[(*o)++] = (char)(0xE0 | (cp >> 12));
+            out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (*o + 4 < sz) {
+        out[(*o)++] = (char)(0xF0 | (cp >> 18));
+        out[(*o)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+    }
+    out[*o] = 0;
+}
+
+static unsigned cover_upper_cp(unsigned cp) {
+    if (cp >= 'a' && cp <= 'z') return cp - 32;
+    if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 0x20;
+    if (cp == 0xFF) return 0x178;
+    if (cp == 0xDF) return 'S'; /* ß */
+    if (cp >= 0x0100 && cp <= 0x0137 && (cp & 1)) return cp - 1;
+    if (cp >= 0x0139 && cp <= 0x0148 && !(cp & 1)) return cp - 1;
+    if (cp >= 0x014A && cp <= 0x0177 && (cp & 1)) return cp - 1;
+    if (cp >= 0x0179 && cp <= 0x017E && !(cp & 1)) return cp - 1;
+    if (cp == 0x0131) return 'I';
+    if (cp == 0x017F) return 'S';
+    if (cp >= 0x1E00 && cp <= 0x1EFF && (cp & 1)) return cp - 1;
+    return cp;
+}
+
+/* Compone letra mayúscula + marca combinante (títulos NFD) a la forma NFC
+   equivalente para que la inicial con tilde/diéresis se vea igual que NFC. */
+static unsigned cover_compose_marks(unsigned up, const unsigned char **pp) {
+    for (;;) {
+        const unsigned char *q = *pp;
+        unsigned mark = cover_utf8_next(&q);
+        if (mark < 0x0300 || mark > 0x036F) { *pp = q; break; }
+        *pp = q;
+        unsigned comp = up;
+        if (mark == 0x0301) {
+            switch (up) {
+                case 'A': comp = 0xC1; break; case 'E': comp = 0xC9; break;
+                case 'I': comp = 0xCD; break; case 'O': comp = 0xD3; break;
+                case 'U': comp = 0xDA; break; case 'Y': comp = 0xDD; break;
+                case 'C': comp = 0x106; break; case 'N': comp = 0x143; break;
+                case 'S': comp = 0x15A; break; case 'Z': comp = 0x179; break;
+            }
+        } else if (mark == 0x0300) {
+            switch (up) {
+                case 'A': comp = 0xC0; break; case 'E': comp = 0xC8; break;
+                case 'I': comp = 0xCC; break; case 'O': comp = 0xD2; break;
+                case 'U': comp = 0xD9; break;
+            }
+        } else if (mark == 0x0302) {
+            switch (up) {
+                case 'A': comp = 0xC2; break; case 'E': comp = 0xCA; break;
+                case 'I': comp = 0xCE; break; case 'O': comp = 0xD4; break;
+                case 'U': comp = 0xDB; break;
+            }
+        } else if (mark == 0x0303) {
+            switch (up) {
+                case 'A': comp = 0xC3; break; case 'N': comp = 0xD1; break;
+                case 'O': comp = 0xD5; break;
+            }
+        } else if (mark == 0x0308) {
+            switch (up) {
+                case 'A': comp = 0xC4; break; case 'E': comp = 0xCB; break;
+                case 'I': comp = 0xCF; break; case 'O': comp = 0xD6; break;
+                case 'U': comp = 0xDC; break; case 'Y': comp = 0x178; break;
+            }
+        } else if (mark == 0x030A) {
+            if (up == 'A') comp = 0xC5;
+        } else if (mark == 0x0327) {
+            switch (up) {
+                case 'C': comp = 0xC7; break; case 'S': comp = 0x15E; break;
+                case 'T': comp = 0x162; break;
+            }
+        }
+        up = comp;
+    }
+    return up;
+}
+
+static int cover_skip_cp(unsigned cp) {
+    if (cp <= ' ' || cp == 0xA0) return 1;
+    if (cp < 0x80) return !((cp >= '0' && cp <= '9') ||
+                            (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
+    if (cp >= 0x2010 && cp <= 0x2027) return 1; /* guiones, comillas, puntos */
+    if (cp >= 0x2030 && cp <= 0x205E) return 1;
+    if (cp == 0xAB || cp == 0xBB || cp == 0xA1 || cp == 0xBF) return 1;
+    if (cp == 0xFEFF) return 1;
+    return 0;
+}
+
+/* Primera letra del título en mayúscula, respetando UTF-8 NFC/NFD. */
+static void cover_initial(const char *title, char *out, size_t outsz) {
+    if (outsz) out[0] = 0;
+    if (!title || !outsz) return;
+    const unsigned char *p = (const unsigned char *)title;
+    unsigned cp = 0;
+    while (*p) {
+        const unsigned char *before = p;
+        cp = cover_utf8_next(&p);
+        if (!cover_skip_cp(cp)) break;
+        if (p == before) break;
+        cp = 0;
+    }
+    if (!cp) cp = '?';
+    cp = cover_upper_cp(cp);
+    cp = cover_compose_marks(cp, &p);
+    size_t o = 0;
+    cover_utf8_append(out, outsz, &o, cp);
+}
+
+static void cover_keep_surface(App *a, Book *b, SDL_Surface *s) {
+    if (b->cover) { SDL_DestroyTexture(b->cover); b->cover = NULL; }
+    b->cover = SDL_CreateTextureFromSurface(a->ren, s);
+    if (b->cover) SDL_SetTextureBlendMode(b->cover, SDL_BLENDMODE_NONE);
+}
+
+/* Paleta fija de 6 colores legibles sobre blanco en los 4 temas; se asigna
+   cíclicamente según la letra base A-Z de la inicial. */
+static SDL_Color cover_ink_for_initial(const char *initial) {
+    static const SDL_Color palette[6] = {
+        {178, 45, 43, 255},   /* rojo */
+        {176, 84, 10, 255},   /* naranja */
+        {34, 122, 74, 255},   /* verde */
+        {35, 92, 153, 255},   /* azul */
+        {105, 62, 160, 255},  /* violeta */
+        {158, 45, 126, 255},  /* magenta */
+    };
+    char folded[32] = "";
+    fold_utf8(initial, folded, sizeof folded);
+    for (const char *p = folded; *p; p++) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') return palette[(c - 'a') % 6];
+        if (c >= 'A' && c <= 'Z') return palette[(c - 'A') % 6];
+    }
+    unsigned h = 0;
+    for (const unsigned char *p = (const unsigned char *)initial; *p; p++)
+        h = h * 31u + *p;
+    return palette[h % 6];
+}
+
+/* Genera una portada placeholder 100x150 (fondo blanco, inicial del título
+   en uno de 6 colores fijos para que sirva igual en los 4 temas), la guarda
+   como BMP en la caché y la deja lista en b->cover. */
+static void install_placeholder_cover(App *a, Book *b) {
+    char initial[16];
+    cover_initial(b->title, initial, sizeof initial);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, COVER_W, COVER_H, 24, SDL_PIXELFORMAT_RGB24);
+    if (!surf) return;
+    SDL_FillRect(surf, NULL, SDL_MapRGB(surf->format, 255, 255, 255));
+    if (a->f_initials && initial[0]) {
+        SDL_Color ink = cover_ink_for_initial(initial);
+        SDL_Surface *glyph = TTF_RenderUTF8_Blended(a->f_initials, initial, ink);
+        if (!glyph) {
+            char folded[32] = "";
+            fold_utf8(initial, folded, sizeof folded);
+            if (folded[0] >= 'a' && folded[0] <= 'z') folded[0] = (char)(folded[0] - 32);
+            if (folded[0]) glyph = TTF_RenderUTF8_Blended(a->f_initials, folded, ink);
+        }
+        if (glyph) {
+            SDL_Surface *g32 = SDL_ConvertSurfaceFormat(glyph, SDL_PIXELFORMAT_RGBA32, 0);
+            SDL_FreeSurface(glyph);
+            if (g32 && SDL_LockSurface(g32) == 0) {
+                int minx = g32->w, miny = g32->h, maxx = -1, maxy = -1;
+                for (int y = 0; y < g32->h; y++) {
+                    const unsigned char *row = (const unsigned char *)g32->pixels + (size_t)y * g32->pitch;
+                    for (int x = 0; x < g32->w; x++) {
+                        if (row[x * 4 + 3] > 16) {
+                            if (x < minx) minx = x;
+                            if (x > maxx) maxx = x;
+                            if (y < miny) miny = y;
+                            if (y > maxy) maxy = y;
+                        }
+                    }
+                }
+                if (maxx >= minx && maxy >= miny && SDL_LockSurface(surf) == 0) {
+                    int bw = maxx - minx + 1, bh = maxy - miny + 1;
+                    int ox = (COVER_W - bw) / 2 - minx;
+                    int oy = (COVER_H - bh) / 2 - miny;
+                    for (int y = 0; y < g32->h; y++) {
+                        const unsigned char *srow = (const unsigned char *)g32->pixels + (size_t)y * g32->pitch;
+                        int ty = y + oy;
+                        if (ty < 0 || ty >= COVER_H) continue;
+                        unsigned char *drow = (unsigned char *)surf->pixels + (size_t)ty * surf->pitch;
+                        for (int x = 0; x < g32->w; x++) {
+                            int tx = x + ox;
+                            if (tx < 0 || tx >= COVER_W) continue;
+                            unsigned al = srow[x * 4 + 3];
+                            if (!al) continue;
+                            const unsigned char *sp = srow + x * 4;
+                            unsigned char *dp = drow + tx * 3;
+                            for (int c = 0; c < 3; c++)
+                                dp[c] = (unsigned char)((sp[c] * al + 255 * (255 - al)) / 255);
+                        }
+                    }
+                    SDL_UnlockSurface(surf);
+                }
+                SDL_UnlockSurface(g32);
+            }
+            if (g32) SDL_FreeSurface(g32);
+        }
+    }
+    char path[1200];
+    cover_path(b->id, path, sizeof path);
+    if (SDL_SaveBMP(surf, path) == 0) mark_dirty_path(path);
+    cover_keep_surface(a, b, surf);
+    SDL_FreeSurface(surf);
+    a->dirty = 1;
+}
+
+/* 1 = textura lista, 0 = sin caché, 2 = había caché pero era blank. */
+static int load_cover_cache(App *a, Book *b) {
     char path[1200], name[96];
     snprintf(name, sizeof name, "%s.bmp", b->id);
     static const char *dirs[] = { COVERS_DIR, COVERS_SHARE_DIR, COVERS_DATA_DIR };
-    SDL_Surface *s = NULL;
-    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]) && !s; i++) {
+    int saw_blank = 0;
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         snprintf(path, sizeof path, "%s/%s", dirs[i], name);
-        if (access(path, R_OK) == 0) s = SDL_LoadBMP(path);
+        if (access(path, R_OK) != 0) continue;
+        SDL_Surface *s = SDL_LoadBMP(path);
+        if (!s) continue;
+        if (surface_is_blank(s)) {
+            SDL_FreeSurface(s);
+            saw_blank = 1;
+            continue;
+        }
+        cover_keep_surface(a, b, s);
+        SDL_FreeSurface(s);
+        if (b->cover) return 1;
     }
-    if (!s) return;
-    b->cover = SDL_CreateTextureFromSurface(a->ren, s);
-    SDL_FreeSurface(s);
-    if (b->cover) SDL_SetTextureBlendMode(b->cover, SDL_BLENDMODE_NONE);
+    return saw_blank ? 2 : 0;
 }
 
 /* Precarga en texturas las portadas incluidas en SquashFS (23 pequeños BMP)
@@ -2022,10 +2313,21 @@ static int preload_share_covers(App *a) {
         if (access(path, R_OK) != 0) continue;
         SDL_Surface *s = SDL_LoadBMP(path);
         if (!s) continue;
-        b->cover = SDL_CreateTextureFromSurface(a->ren, s);
+        if (surface_is_blank(s)) {
+            SDL_FreeSurface(s);
+            /* Portada blanca en la caché incluida: descartarla. Si ya hay un
+               placeholder/portada válida en /run o /data, usarla; si no,
+               generar el placeholder persistido en /run/notbook/covers. */
+            if (load_cover_cache(a, b) != 1) install_placeholder_cover(a, b);
+            if (b->cover) {
+                b->cover_tried = 1;
+                loaded++;
+            }
+            continue;
+        }
+        cover_keep_surface(a, b, s);
         SDL_FreeSurface(s);
         if (b->cover) {
-            SDL_SetTextureBlendMode(b->cover, SDL_BLENDMODE_NONE);
             b->cover_tried = 1;
             loaded++;
         }
@@ -2052,12 +2354,19 @@ static void preload_library_texts(App *a) {
 static void generate_cover(App *a, Book *b) {
     char path[1200];
     cover_path(b->id, path, sizeof path);
-    load_cover_cache(a, b);
-    if (b->cover) return;
+    int cached = load_cover_cache(a, b);
+    if (cached == 1) return;
+    if (cached == 2) {
+        /* Había un BMP cacheado en blanco/casi uniforme: se descarta y se
+           reemplaza directamente por el placeholder persistido. */
+        install_placeholder_cover(a, b);
+        return;
+    }
     fz_context *ctx = a->mctx;
     fz_document *doc = NULL;
     fz_page *page = NULL;
     fz_pixmap *pix = NULL;
+    SDL_Surface *blank_surf = NULL;
     fz_var(doc);
     fz_var(page);
     fz_var(pix);
@@ -2076,11 +2385,15 @@ static void generate_cover(App *a, Book *b) {
                 unsigned char *dst = (unsigned char *)surf->pixels + y * surf->pitch;
                 memcpy(dst, src, (size_t)pix->w * 3);
             }
-            if (SDL_SaveBMP(surf, path) == 0) mark_dirty_path(path);
-            b->cover = SDL_CreateTextureFromSurface(a->ren, surf);
-            if (b->cover) SDL_SetTextureBlendMode(b->cover, SDL_BLENDMODE_NONE);
-            SDL_FreeSurface(surf);
-            a->dirty = 1;
+            int is_blank = surface_is_blank(surf);
+            if (is_blank) {
+                blank_surf = surf; /* se libera fuera de fz_try */
+            } else {
+                if (SDL_SaveBMP(surf, path) == 0) mark_dirty_path(path);
+                cover_keep_surface(a, b, surf);
+                SDL_FreeSurface(surf);
+                a->dirty = 1;
+            }
         }
     } fz_always(ctx) {
         if (pix) fz_drop_pixmap(ctx, pix);
@@ -2089,6 +2402,8 @@ static void generate_cover(App *a, Book *b) {
     } fz_catch(ctx) {
         logmsg("portada: %s: %s", b->title, fz_caught_message(ctx));
     }
+    if (blank_surf) SDL_FreeSurface(blank_surf);
+    if (!b->cover) install_placeholder_cover(a, b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3578,19 +3893,6 @@ static void draw_library(App *a) {
             if (b->cover) {
                 SDL_Rect dst = {cov_x, cy, COVER_W, COVER_H};
                 SDL_RenderCopy(a->ren, b->cover, NULL, &dst);
-            } else {
-                fill_round_rect(a->ren, cov_x, cy, COVER_W, COVER_H, 6, t->panel, 255);
-                char initial[8] = "";
-                if (b->title[0]) {
-                    if ((unsigned char)b->title[0] >= 0xC0) {
-                        initial[0] = b->title[0];
-                        if ((unsigned char)b->title[1] & 0xC0) { initial[1] = b->title[1]; initial[2] = 0; }
-                    } else {
-                        initial[0] = (char)toupper((unsigned char)b->title[0]);
-                    }
-                }
-                draw_text(a, a->f_initials, initial, t->accent, cov_x + COVER_W / 2,
-                          cy + 48, 0, 1);
             }
             draw_outline_round(a->ren, cov_x - 2, cy - 2, COVER_W + 4, COVER_H + 4, 6,
                                selected ? t->accent : t->border, 255);
@@ -4506,7 +4808,7 @@ static int init_sdl(App *a) {
     if (!a->f_tiny) a->f_tiny = open_font(FONT_UI, 11, 0);
     a->f_h1 = open_font(FONT_SERIF_B, 32, 0);
     a->f_h2 = open_font(FONT_SERIF_B, 24, 0);
-    a->f_initials = open_font(FONT_SERIF_B, 44, 0);
+    a->f_initials = open_font(FONT_SERIF_B, 64, 0);
     if (!a->f_ui || !a->f_ui_b || !a->f_small || !a->f_h1) return -1;
     SDL_RendererInfo info;
     if (SDL_GetRendererInfo(a->ren, &info) == 0)
