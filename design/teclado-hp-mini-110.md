@@ -14,7 +14,7 @@ esc  F1   F2   F3   F4   F5   F6   F7   F8   F9   F10  F11  F12  pausa   impr pa
 
 Q    W    E€   R    T    Y    U    I    O    P    ´    ¨
 
-A    S    D    F    G    H    J    K    L    Ñ    {[   }]   +*      intro
+A    S    D    F    G    H    J    K    L    Ñ         ]+        intro
 
 bloq ↑  Z    X    C    V    B    N    M    ,;   .:   -_          ↑
 mayús
@@ -22,9 +22,12 @@ ctrl   fn   alt  [espacio]  alt gr  menú  ctrl   ←    ↓    →   (nav: inic
 ```
 
 Notas de la foto:
-- La tecla de **`+`/`*`** está a la derecha de `Ñ`/`{}`/`[]` en la zona de
-  `intro`; no es la tecla `=` del bloque numérico. Hay que verificar en la
-  Mini qué símbolo SDL llega al apretarla con y sin `Shift`.
+- La tecla física **`]`/`+`** está a la derecha de la zona de `L`/`Ñ`, antes de
+  `intro`: sin `Shift` da `]` (brillo + en el lector) y con `Shift` da `+`
+  (subir tamaño de texto). Al usuario le sirven ambos atajos así; la app ignora
+  la tecla `Shift` para que el `+` con `Shift` funcione igual.
+- Las leyendas **`{` y `[`** se obtienen con **AltGr**; los atajos actuales de
+  `[` y `]` (brillo -/+) se mantienen porque funcionan en la Mini.
 - La tecla de `-`/`_` está en la fila inferior de letras, a la izquierda de
   `Shift derecho`.
 - El bloque de navegación (`inicio`, `repág`, `fin`, `avpág`, `supr`) y las
@@ -36,6 +39,12 @@ Notas de la foto:
 La app usa `ev->key.keysym.sym` de SDL (sin mirar `Shift`/modificadores).
 Actualmente acepta para incrementar texto/brillo:
 `SDLK_EQUALS`, `SDLK_PLUS` y `SDLK_KP_PLUS`; para bajar: `SDLK_MINUS` y
-`SDLK_KP_MINUS`. En la Mini queda pendiente capturar el keycode real de la
-tecla física `+*` (y de `[`/`]`, `-`, `F`, etc.) para dejar los atajos
-cómodos según este layout.
+`SDLK_KP_MINUS`. En la Mini `]` sin Shift da `SDLK_RIGHTBRACKET` (brillo +) y
+`+` con Shift da `SDLK_PLUS` (texto +); `F` es el reloj y `L` interlineado.
+No hace falta cambiar `[`/`]`; queda pendiente probar el resto del teclado si
+se agregan nuevos atajos.
+
+SDL en KMSDRM usa su keymap US por defecto: la tecla física `Ñ` manda
+`KEY_SEMICOLON` (código evdev 39) y entrega `;`/`:` como texto. La app traduce
+en `SDL_TEXTINPUT` `;` → `ñ` y `:` → `Ñ` (UTF-8) para búsqueda, contraseña
+WiFi y URL de sync; letras y números ya llegan bien con este teclado.

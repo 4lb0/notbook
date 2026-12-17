@@ -4308,12 +4308,32 @@ static void handle_event(App *a, SDL_Event *ev) {
         return;
     }
     if (ev->type == SDL_TEXTINPUT) {
+        /* El teclado de la HP Mini es español (LatAm), pero SDL en KMSDRM
+           usa su keymap US por defecto: la tecla física Ñ entrega ';' y con
+           Shift ':' (KEY_SEMICOLON). Se traduce al carácter real; en este
+           layout ';'/':' no se generan desde otra tecla con ese keymap. */
+        char mapped[64];
+        size_t mo = 0;
+        for (const unsigned char *p = (const unsigned char *)ev->text.text;
+             *p && mo + 2 < sizeof mapped; p++) {
+            if (*p == ';') {
+                mapped[mo++] = (char)0xC3;
+                mapped[mo++] = (char)0xB1;
+            } else if (*p == ':') {
+                mapped[mo++] = (char)0xC3;
+                mapped[mo++] = (char)0x91;
+            } else {
+                mapped[mo++] = (char)*p;
+            }
+        }
+        mapped[mo] = 0;
+        const char *txt = mapped;
         if (a->suppress_slash) {
             a->suppress_slash = 0;
-            if (ev->text.text[0] == '/' && ev->text.text[1] == 0) return;
+            if (txt[0] == '/' && txt[1] == 0) return;
         }
         if (a->modal == MODAL_GOTO_PAGE) {
-            for (const char *p = ev->text.text; *p; p++) {
+            for (const char *p = txt; *p; p++) {
                 if (*p >= '0' && *p <= '9' && strlen(a->goto_buf) < 6) {
                     size_t n = strlen(a->goto_buf);
                     a->goto_buf[n] = *p;
@@ -4323,17 +4343,17 @@ static void handle_event(App *a, SDL_Event *ev) {
             request_frame(a);
         } else if (a->modal == MODAL_SYNC_URL) {
             size_t used = strlen(a->sync_url_edit);
-            size_t add = strlen(ev->text.text);
+            size_t add = strlen(txt);
             if (used + add < sizeof(a->sync_url_edit) - 1) {
-                memcpy(a->sync_url_edit + used, ev->text.text, add);
+                memcpy(a->sync_url_edit + used, txt, add);
                 a->sync_url_edit[used + add] = 0;
                 request_frame(a);
             }
         } else if (a->modal == MODAL_NONE && a->mode == MODE_LIBRARY && a->search_active) {
             size_t used = strlen(a->query);
-            size_t add = strlen(ev->text.text);
+            size_t add = strlen(txt);
             if (used + add < sizeof(a->query) - 1) {
-                memcpy(a->query + used, ev->text.text, add);
+                memcpy(a->query + used, txt, add);
                 a->query[used + add] = 0;
                 apply_filter(a);
                 a->sel = 0;
@@ -4341,9 +4361,9 @@ static void handle_event(App *a, SDL_Event *ev) {
             }
         } else if (a->modal == MODAL_WIFI_PASS) {
             size_t used = strlen(a->wifi_pass);
-            size_t add = strlen(ev->text.text);
+            size_t add = strlen(txt);
             if (used + add < sizeof(a->wifi_pass) - 1) {
-                memcpy(a->wifi_pass + used, ev->text.text, add);
+                memcpy(a->wifi_pass + used, txt, add);
                 a->wifi_pass[used + add] = 0;
                 request_frame(a);
             }
