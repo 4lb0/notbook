@@ -68,8 +68,8 @@ make clean          # limpia artefactos de out/
 
 ### WiFi, red, USB y debug
 
-- `b43` está blacklisteado al arranque; `notbook-wifi-off` bloquea la radio y apaga LEDs sin descargar el módulo (si se descarga, el LED azul se enciende en la HP Mini). `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` comparten `/run/notbook-wifi.lock` y las marcas `wifi_keep`/`wifi_wanted`. No romper esa sincronización: fue un bug real de carrera.
-- `/run/notbook/wifi.tsv` es la fuente viva de redes guardadas (hasta 16; SSID `<TAB>` PSK, PSK vacío = abierta). `notbook-sync` no debe leer `/data/state/wifi.tsv` directamente para no resucitar redes borradas antes del flush. En ISO debug (`/etc/notbook/debug-mode`) la WiFi nunca se apaga y `notbook-debug-net` antecede la red de `debug-wifi.tsv`.
+- `b43` está blacklisteado al arranque; `notbook-wifi-off` bloquea la radio y apaga LEDs sin descargar el módulo (si se descarga, el LED azul se enciende en la HP Mini). `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` comparten `/run/notbook-wifi.lock` y las marcas `wifi_keep`/`wifi_wanted`. No romper esa sincronización: fue un bug real de carrera. Los procesos daemonizados que esos scripts lanzan (`wpa_supplicant`, `rsyncd`, `smbd`) deben cerrar el fd del lock (`8>&-`) para no retenerlo y colgar el próximo `W`/`S`.
+- `/run/notbook/wifi.tsv` es la fuente viva de redes guardadas (hasta 16; SSID `<TAB>` PSK, PSK vacío = abierta). `notbook-sync` no debe leer `/data/state/wifi.tsv` directamente para no resucitar redes borradas antes del flush. En ISO debug (`/etc/notbook/debug-mode`) la WiFi nunca se apaga automáticamente (sí con el apagado manual `notbook-wifi off` desde `W`) y `notbook-debug-net` antecede la red de `debug-wifi.tsv`.
 - `notbook-import-usb` no debe tocar `/data` ni hacer `sync` si no hay dispositivos removibles. `notbook-sync` prende WiFi sólo durante la operación y respeta la política de apagado (salvo AC/debug/marca de permanencia).
 - `sshd` de debug: sólo clave pública, root sin password, `PerSourcePenalties no` (OpenSSH 10.6 penalizaba sesiones repetidas). No agregar autenticación por password.
 

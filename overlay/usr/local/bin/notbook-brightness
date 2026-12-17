@@ -3,19 +3,27 @@
 # Uso: notbook-brightness +10 | -10 | set <n>
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 STATE=/run/notbook/brightness
-cur=$(cat "$STATE" 2>/dev/null)
-case "$cur" in ''|*[!0-9]*) cur=70 ;; esac
+old=$(cat "$STATE" 2>/dev/null)
+case "$old" in ''|*[!0-9]*) old=70 ;; esac
+[ "$old" -lt 5 ] && old=5
+[ "$old" -gt 100 ] && old=100
+cur=$old
 case "${1:-}" in
   set) cur=${2:-$cur} ;;
   +*) cur=$((cur + ${1#+})) ;;
   -*) cur=$((cur - ${1#-})) ;;
   *) cur=$((cur + ${1:-0})) ;;
 esac
+case "$cur" in ''|*[!0-9]*) cur=$old ;; esac
 [ "$cur" -lt 5 ] && cur=5
 [ "$cur" -gt 100 ] && cur=100
-mkdir -p /run/notbook /run/notbook/.dirty
-printf '%s\n' "$cur" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
-printf 'brightness\n' > /run/notbook/.dirty/.mk.brt && mv -f /run/notbook/.dirty/.mk.brt /run/notbook/.dirty/brightness
+if [ "$cur" != "$old" ]; then
+  mkdir -p /run/notbook /run/notbook/.dirty
+  if printf '%s\n' "$cur" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"; then
+    printf 'brightness\n' > /run/notbook/.dirty/.mk.brt &&
+      mv -f /run/notbook/.dirty/.mk.brt /run/notbook/.dirty/brightness
+  fi
+fi
 for bl in /sys/class/backlight/*; do
   [ -r "$bl/max_brightness" ] || continue
   max=$(cat "$bl/max_brightness" 2>/dev/null)

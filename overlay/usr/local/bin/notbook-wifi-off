@@ -14,9 +14,10 @@ mkdir -p /run/notbook
 [ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
 if command -v flock >/dev/null 2>&1; then
   exec 8>"$LOCK"
-  flock 8
+  flock -w 20 8 || exit 0
 fi
 [ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
+rm -f /run/notbook/wifi-current
 /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
 /usr/local/bin/notbook-smbd stop 2>/dev/null || true
 

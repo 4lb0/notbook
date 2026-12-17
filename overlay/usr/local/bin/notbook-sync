@@ -10,8 +10,10 @@ WANTED=/run/notbook/wifi_wanted
 mkdir -p /run/notbook
 if command -v flock >/dev/null 2>&1; then
   exec 8>"$LOCK"
-  flock 8
+  flock -w 60 8 || { echo "sync: wifi ocupado"; exit 1; }
 fi
+# Los daemonizados (wpa_supplicant, rsyncd, smbd) no deben heredar el fd 8:
+# si lo heredan, dejan el flock tomado y el próximo W/S se cuelga.
 CFG=/etc/notbook/sync.conf
 [ -r "$CFG" ] && . "$CFG"
 URL=""
@@ -118,8 +120,8 @@ wifi_on() {
     return 1
   fi
   log "WiFi: $IFACE ($NET_COUNT redes guardadas)"
-  wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf -D nl80211,wext 2>/dev/null || \
-    wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf 2>/dev/null || true
+  wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf -D nl80211,wext 8>&- 2>/dev/null || \
+    wpa_supplicant -B -i "$IFACE" -c /tmp/wpa.conf 8>&- 2>/dev/null || true
   i=0
   connected=0
   while [ "$i" -lt 60 ]; do
@@ -138,7 +140,7 @@ wifi_on() {
     log "no pude asociar a ninguna red guardada"
     return 1
   fi
-  udhcpc -i "$IFACE" -n -q -t 8 -T 3 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+  udhcpc -i "$IFACE" -n -q -t 8 -T 3 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 8>&- || true
   return 0
 }
 
@@ -149,13 +151,14 @@ wifi_off() {
     touch "$WANTED" /run/notbook/wifi_keep
     return 0
   fi
-  rm -f "$WANTED"
+  rm -f "$WANTED" /run/notbook/wifi-current
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then
     killall udhcpc 2>/dev/null || true
     killall wpa_supplicant 2>/dev/null || true
+    ip addr flush dev "$IFACE" 2>/dev/null || true
     ip link set "$IFACE" down 2>/dev/null || true
     sleep 1
   fi
@@ -216,9 +219,11 @@ else
 fi
 
 if [ "$WIFI_USED" = 1 ]; then
-  if [ -e /run/notbook/wifi_keep ] || ac_online; then
-    /usr/local/bin/notbook-rsyncd start 2>/dev/null || true
-    /usr/local/bin/notbook-smbd start 2>/dev/null || true
+  sync_ssid=$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+  [ -n "$sync_ssid" ] && printf '%s\n' "$sync_ssid" > /run/notbook/wifi-current
+  if [ -e /run/notbook/wifi_keep ] || [ -e /etc/notbook/debug-mode ] || ac_online; then
+    /usr/local/bin/notbook-rsyncd start 2>/dev/null 8>&- || true
+    /usr/local/bin/notbook-smbd start 2>/dev/null 8>&- || true
     log "dejo WiFi conectado (rsync/Samba externos en puerto 8730)"
   else
     wifi_off

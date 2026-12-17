@@ -70,7 +70,7 @@ Al arrancar la ISO, el menú de `isolinux` ofrece **notbook (live USB)**, **Inst
 
 ### ISO de depuración / desarrollo
 
-`make iso-debug` genera `out/notbook-x86-debug.iso` con la app normal, `openssh-server`, red automática (Ethernet DHCP y WiFi guardada/local) y `sshd` root autorizado con la clave pública de la máquina que construye (`~/.ssh/id_ed25519.pub`). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo en esa ISO en `/etc/notbook/debug-wifi.tsv` (modo 600). En modo debug la WiFi nunca se apaga automáticamente. No incluir esta variante en producción.
+`make iso-debug` genera `out/notbook-x86-debug.iso` con la app normal, `openssh-server`, red automática (Ethernet DHCP y WiFi guardada/local) y `sshd` root autorizado con la clave pública de la máquina que construye (`~/.ssh/id_ed25519.pub`). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo en esa ISO en `/etc/notbook/debug-wifi.tsv` (modo 600). En modo debug la WiFi nunca se apaga automáticamente (sólo con **Apagar WiFi** manual desde `W`). No incluir esta variante en producción.
 
 ## Uso rápido
 

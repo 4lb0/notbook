@@ -74,6 +74,7 @@
 #define LAST_FILE RUN_DIR "/last"
 #define BRIGHTNESS_FILE RUN_DIR "/brightness"
 #define WIFI_FILE RUN_DIR "/wifi.tsv"
+#define WIFI_CURRENT RUN_DIR "/wifi-current"
 #define FLUSH_BIN "/usr/local/bin/notbook-flush"
 #define SYNC_BIN "/usr/local/bin/notbook-sync"
 #define DISK_BIN "/usr/local/bin/notbook-disk"
@@ -285,6 +286,7 @@ typedef struct {
     int wifi_saved_sel;
     char wifi_pending_ssid[65];
     char wifi_pass[65];
+    char wifi_ssid[65];
     int wifi_was_active;
 } App;
 
@@ -993,9 +995,12 @@ static int brightness_get(void) {
 static int brightness_set(int pct) {
     if (pct < 5) pct = 5;
     if (pct > 100) pct = 100;
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%d\n", pct);
-    write_atomic(BRIGHTNESS_FILE, buf, n);
+    if (pct != brightness_get()) {
+        char buf[32];
+        int n = snprintf(buf, sizeof buf, "%d\n", pct);
+        if (write_atomic(BRIGHTNESS_FILE, buf, n) != 0)
+            logmsg("aviso: no pude guardar brillo %d%%", pct);
+    }
     apply_brightness_sysfs(pct);
     return pct;
 }
@@ -1086,6 +1091,36 @@ static int wifi_is_active(void) {
     return active;
 }
 
+static int wifi_link_up(void) {
+    const char *pats[] = { "/sys/class/net/wlan*", "/sys/class/net/wlp*" };
+    for (size_t k = 0; k < 2; k++) {
+        glob_t g;
+        if (glob(pats[k], 0, NULL, &g) != 0) continue;
+        int up = 0;
+        for (size_t i = 0; i < g.gl_pathc && !up; i++) {
+            char path[512], st[32] = "";
+            snprintf(path, sizeof path, "%s/operstate", g.gl_pathv[i]);
+            read_trimmed(path, st, sizeof st);
+            if (strcmp(st, "up") == 0) up = 1;
+        }
+        globfree(&g);
+        if (up) return 1;
+    }
+    return 0;
+}
+
+static void refresh_wifi_ssid(App *a) {
+    char buf[96] = "";
+    if (wifi_link_up() && read_file(WIFI_CURRENT, buf, sizeof buf) > 0) {
+        char *nl = strpbrk(buf, "\r\n");
+        if (nl) *nl = 0;
+    }
+    if (strcmp(buf, a->wifi_ssid) != 0) {
+        snprintf(a->wifi_ssid, sizeof a->wifi_ssid, "%s", buf);
+        a->need_redraw = 1;
+    }
+}
+
 static void refresh_net_ip(App *a) {
     char best[32] = "";
     char wlan[32] = "";
@@ -1141,6 +1176,7 @@ static void update_power_state(App *a, int force) {
     snprintf(old_ip, sizeof old_ip, "%s", a->net_ip);
     int mains = ac_is_online();
     battery_read(a);
+    refresh_wifi_ssid(a);
     refresh_net_ip(a);
     int plugged = mains || a->battery_charging;
     int wifi = wifi_is_active();
@@ -1167,6 +1203,11 @@ static int wifi_saved_index(App *a, const char *ssid) {
     for (int i = 0; i < a->nsaved_wifi; i++)
         if (strcmp(a->saved_wifi[i].ssid, ssid) == 0) return i;
     return -1;
+}
+
+static int wifi_list_selectable(const App *a) {
+    return a->nwifi_scan + (a->wifi_ssid[0] ? 1 : 0) +
+           (a->nsaved_wifi > 0 ? 1 : 0) + (a->wifi_up ? 1 : 0);
 }
 
 static void load_saved_wifi(App *a) {
@@ -2081,14 +2122,8 @@ static void wifi_scan_and_show(App *a) {
         free(buf);
     }
     update_power_state(a, 1);
-    if (a->nwifi_scan == 0) {
-        update_power_state(a, 1);
-        show_notice(a, "Redes WiFi",
-                    "WiFi encendido, pero no se encontraron redes. Reintentá con W; para apagarlo usá W → Apagar WiFi.");
-    } else {
-        a->modal = MODAL_WIFI_LIST;
-        a->need_redraw = 1;
-    }
+    a->modal = MODAL_WIFI_LIST;
+    a->need_redraw = 1;
 }
 
 static void wifi_modal_close(App *a, int save_and_connect_hint) {
@@ -2113,7 +2148,10 @@ static void wifi_connect_saved(App *a) {
     a->osd[0] = 0;
     draw_current(a);
     SDL_RenderPresent(a->ren);
+    /* El SSID viaja por entorno para no depender del quoting del shell. */
+    setenv("NOTBOOK_WIFI_SSID", ssid, 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    unsetenv("NOTBOOK_WIFI_SSID");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->modal = MODAL_NONE;
     if (rc == 0) {
@@ -2128,7 +2166,7 @@ static void wifi_connect_saved(App *a) {
                      "Conectado a «%s». WiFi encendido (sin IP visible todavía).", ssid);
         show_notice(a, "WiFi conectado", body);
     } else {
-        system(WIFI_BIN " off >/dev/null 2>&1");
+        system(WIFI_BIN " disconnect >/dev/null 2>&1");
         update_power_state(a, 1);
         show_notice(a, "No se pudo conectar",
                     "No se asoció o no obtuvo IP. Revisá la contraseña y el alcance de la red; probá de nuevo con W.");
@@ -2595,8 +2633,10 @@ static void toggle_theme(App *a) {
 }
 
 static void adjust_brightness(App *a, int delta) {
-    int cur = brightness_set(brightness_get() + delta);
+    int old = brightness_get();
+    int cur = brightness_set(old + delta);
     a->brightness = cur;
+    if (cur != old) a->dirty = 1;
     show_osd(a, "Brillo %d%%", cur);
     a->need_redraw = 1;
 }
@@ -2606,7 +2646,7 @@ static void adjust_brightness(App *a, int delta) {
 /* ------------------------------------------------------------------ */
 
 static void modal_confirm_power(App *a) {
-    snprintf(a->modal_title, sizeof a->modal_title, "¿Apagar la netbook?");
+    snprintf(a->modal_title, sizeof a->modal_title, "¿Apagar notbook?");
     snprintf(a->modal_body, sizeof a->modal_body, "Se guarda la página actual y se apaga el equipo.");
     snprintf(a->modal_hint, sizeof a->modal_hint, "Enter = Apagar      S = Suspender      Esc = Cancelar");
     a->modal = MODAL_CONFIRM_POWER;
@@ -2725,50 +2765,84 @@ static void draw_modal(App *a) {
     SDL_RenderFillRect(a->ren, &full);
 
     if (a->modal == MODAL_WIFI_LIST) {
+        int connected = a->wifi_ssid[0] != 0;
+        int disc_row = connected ? 1 : 0;
         int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
-        int extra = (a->wifi_up ? 1 : 0) + del_row;
-        int rows = a->nwifi_scan + extra;
-        int w = 640, h = 150 + rows * 38;
-        if (h > 540) h = 540;
+        int placeholder = a->nwifi_scan == 0 ? 1 : 0;
+        int extra = disc_row + del_row + (a->wifi_up ? 1 : 0);
+        int rows = a->nwifi_scan + placeholder + extra;
+        const int row_h = 34;
+        int w = 660, h = 144 + rows * row_h;
+        if (h < 230) h = 230;
+        if (h > 580) h = 580;
         int x = (WIN_W - w) / 2, y = (WIN_H - h) / 2;
         fill_round_rect(a->ren, x, y, w, h, 18, t->panel, 255);
         draw_outline_round(a->ren, x, y, w, h, 18, t->border, 255);
         fill_round_rect(a->ren, x + 30, y + 28, 5, 32, 2, t->accent, 255);
         draw_text(a, a->f_h2, "Redes WiFi", t->fg, x + 50, y + 22, w - 90, 0);
-        draw_text(a, a->f_small, "Elegí una red para guardarla (se conecta sola al sincronizar)",
-                  t->muted, x + 34, y + 66, w - 68, 0);
-        int row_y = y + 96;
+        char status[256];
+        if (connected) {
+            if (a->net_ip[0])
+                snprintf(status, sizeof status, "Conectado a «%s» · IP %s",
+                         a->wifi_ssid, a->net_ip);
+            else
+                snprintf(status, sizeof status, "Conectado a «%s»", a->wifi_ssid);
+        } else if (a->wifi_up) {
+            snprintf(status, sizeof status, "WiFi encendido, sin conexión");
+        } else {
+            snprintf(status, sizeof status, "WiFi apagado · elegí una red para conectar");
+        }
+        draw_text(a, a->f_small, status, connected ? t->accent : t->muted,
+                  x + 34, y + 66, w - 68, 0);
+        int row_y = y + 98;
         for (int i = 0; i < a->nwifi_scan; i++) {
-            int ry = row_y + i * 38;
+            int ry = row_y + i * row_h;
             int selected = i == a->wifi_sel;
             if (selected)
-                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+                fill_round_rect(a->ren, x + 26, ry, w - 52, row_h - 2, 8, t->sel, 255);
             draw_text(a, selected ? a->f_ui_b : a->f_ui, a->wifi_scan[i], t->fg,
-                      x + 42, ry + 5, w - 190, 0);
-            if (wifi_saved_index(a, a->wifi_scan[i]) >= 0)
+                      x + 42, ry + 4, w - 190, 0);
+            if (connected && strcmp(a->wifi_ssid, a->wifi_scan[i]) == 0)
+                draw_text(a, a->f_small, "conectada", t->accent,
+                          x + w - 40, ry + 7, 110, 2);
+            else if (wifi_saved_index(a, a->wifi_scan[i]) >= 0)
                 draw_text(a, a->f_small, "guardada", t->accent,
-                          x + w - 40, ry + 8, 110, 2);
+                          x + w - 40, ry + 7, 110, 2);
         }
         int ri = a->nwifi_scan;
-        if (del_row) {
-            int ry = row_y + ri * 38;
+        if (placeholder) {
+            draw_text(a, a->f_small, "No se encontraron redes · R para buscar de nuevo",
+                      t->muted, x + 42, row_y + 9, w - 84, 0);
+            ri++;
+        }
+        if (disc_row) {
+            int ry = row_y + ri * row_h;
             int selected = ri == a->wifi_sel;
             if (selected)
-                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+                fill_round_rect(a->ren, x + 26, ry, w - 52, row_h - 2, 8, t->sel, 255);
+            draw_text(a, selected ? a->f_ui_b : a->f_ui, "Desconectar WiFi",
+                      t->accent, x + 42, ry + 4, w - 190, 0);
+            ri++;
+        }
+        if (del_row) {
+            int ry = row_y + ri * row_h;
+            int selected = ri == a->wifi_sel;
+            if (selected)
+                fill_round_rect(a->ren, x + 26, ry, w - 52, row_h - 2, 8, t->sel, 255);
             draw_text(a, selected ? a->f_ui_b : a->f_ui, "Borrar red guardada",
-                      t->fg, x + 42, ry + 5, w - 190, 0);
+                      t->fg, x + 42, ry + 4, w - 190, 0);
             ri++;
         }
         if (a->wifi_up) {
-            int ry = row_y + ri * 38;
+            int ry = row_y + ri * row_h;
             int selected = ri == a->wifi_sel;
             if (selected)
-                fill_round_rect(a->ren, x + 26, ry, w - 52, 32, 8, t->sel, 255);
+                fill_round_rect(a->ren, x + 26, ry, w - 52, row_h - 2, 8, t->sel, 255);
             draw_text(a, selected ? a->f_ui_b : a->f_ui, "Apagar WiFi",
-                      t->accent, x + 42, ry + 5, w - 190, 0);
+                      t->accent, x + 42, ry + 4, w - 190, 0);
         }
-        draw_text(a, a->f_small, "↑↓ Elegir   Enter Aceptar   Esc Cancelar",
-                  t->accent, x + w / 2, y + h - 36, w - 60, 1);
+        draw_text(a, a->f_small, "↑↓ Elegir   Enter Aceptar   R Buscar   Esc Cerrar",
+                  t->accent, x + w / 2, y + h - 32, w - 60, 1);
         return;
     }
 
@@ -2824,7 +2898,7 @@ static void draw_modal(App *a) {
             draw_text(a, a->f_small, "Escribí la contraseña (Enter vacío = red abierta)",
                       t->muted, bx + 14, by + 12, bw - 28, 0);
         }
-        draw_text(a, a->f_small, "Enter Guardar   Esc Cancelar",
+        draw_text(a, a->f_small, "Enter Guardar y conectar   Esc Volver",
                   t->accent, x + w / 2, y + h - 36, w - 60, 1);
         return;
     }
@@ -3438,18 +3512,32 @@ static void handle_key(App *a, SDL_Keycode k) {
                 request_frame(a);
             }
         } else if (a->modal == MODAL_WIFI_LIST) {
+            int connected = a->wifi_ssid[0] != 0;
+            int disc_row = connected ? 1 : 0;
             int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
+            int disc_idx = a->nwifi_scan;
+            int del_idx = disc_idx + disc_row;
+            int power_idx = del_idx + del_row;
+            int nselect = wifi_list_selectable(a);
             if (k == SDLK_UP) {
                 if (a->wifi_sel > 0) a->wifi_sel--;
                 request_frame(a);
             } else if (k == SDLK_DOWN) {
-                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0) + del_row;
-                if (a->wifi_sel < maxsel) a->wifi_sel++;
+                if (a->wifi_sel < nselect - 1) a->wifi_sel++;
                 request_frame(a);
+            } else if (k == SDLK_r) {
+                wifi_scan_and_show(a);
             } else if (is_enter(k)) {
-                int del_idx = a->nwifi_scan;
-                int power_idx = a->nwifi_scan + del_row;
-                if (del_row && a->wifi_sel == del_idx) {
+                if (disc_row && a->wifi_sel == disc_idx) {
+                    char dc[256];
+                    snprintf(dc, sizeof dc, "%s disconnect >/dev/null 2>&1", WIFI_BIN);
+                    if (system(dc) != -1) { /* desconectar WiFi a pedido */ }
+                    a->modal = MODAL_NONE;
+                    a->wifi_was_active = 0;
+                    update_power_state(a, 1);
+                    show_osd(a, "WiFi desconectado");
+                    request_frame(a);
+                } else if (del_row && a->wifi_sel == del_idx) {
                     a->wifi_saved_sel = 0;
                     a->modal = MODAL_WIFI_SAVED;
                     request_frame(a);
@@ -3460,7 +3548,10 @@ static void handle_key(App *a, SDL_Keycode k) {
                     a->modal = MODAL_NONE;
                     a->wifi_was_active = 0;
                     update_power_state(a, 1);
-                    show_osd(a, "WiFi apagado");
+                    if (a->wifi_up)
+                        show_osd(a, "En modo debug la WiFi permanece encendida");
+                    else
+                        show_osd(a, "WiFi apagado");
                     request_frame(a);
                 } else if (a->nwifi_scan > 0 && a->wifi_sel < a->nwifi_scan) {
                     snprintf(a->wifi_pending_ssid, sizeof a->wifi_pending_ssid,
@@ -3478,8 +3569,7 @@ static void handle_key(App *a, SDL_Keycode k) {
         } else if (a->modal == MODAL_WIFI_SAVED) {
             if (k == SDLK_ESCAPE) {
                 a->modal = MODAL_WIFI_LIST;
-                int del_row = (a->nsaved_wifi > 0) ? 1 : 0;
-                int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0) + del_row;
+                int maxsel = wifi_list_selectable(a) - 1;
                 if (a->wifi_sel > maxsel) a->wifi_sel = maxsel > 0 ? maxsel : 0;
                 request_frame(a);
             } else if (k == SDLK_UP) {
@@ -3501,7 +3591,7 @@ static void handle_key(App *a, SDL_Keycode k) {
                 wifi_delete_saved(a, a->wifi_saved_sel);
                 if (a->nsaved_wifi == 0) {
                     a->modal = MODAL_WIFI_LIST;
-                    int maxsel = a->nwifi_scan - 1 + (a->wifi_up ? 1 : 0);
+                    int maxsel = wifi_list_selectable(a) - 1;
                     if (a->wifi_sel > maxsel) a->wifi_sel = maxsel > 0 ? maxsel : 0;
                 } else if (a->wifi_saved_sel >= a->nsaved_wifi) {
                     a->wifi_saved_sel = a->nsaved_wifi - 1;
@@ -3520,7 +3610,8 @@ static void handle_key(App *a, SDL_Keycode k) {
             }
         } else if (a->modal == MODAL_WIFI_PASS) {
             if (k == SDLK_ESCAPE) {
-                wifi_modal_close(a, 0);
+                a->modal = MODAL_WIFI_LIST;
+                request_frame(a);
             } else if (k == SDLK_BACKSPACE) {
                 utf8_pop(a->wifi_pass);
                 request_frame(a);
@@ -3843,6 +3934,8 @@ static int do_snapshot(App *a, const char *state, int theme, int page, int book,
         a->nsaved_wifi = 1;
         snprintf(a->saved_wifi[0].ssid, sizeof a->saved_wifi[0].ssid, "Casa");
         a->saved_wifi[0].psk[0] = 0;
+        snprintf(a->wifi_ssid, sizeof a->wifi_ssid, "Casa");
+        snprintf(a->net_ip, sizeof a->net_ip, "192.168.1.121");
         a->wifi_up = 1;
         a->wifi_was_active = 1;
         a->modal = MODAL_WIFI_LIST;
@@ -3915,11 +4008,10 @@ int main(int argc, char **argv) {
     fz_register_document_handlers(app.mctx);
     fz_install_load_system_font_funcs(app.mctx, load_system_font, NULL, load_fallback_font);
 
-    /* aplicar brillo guardado al arrancar */
-    if (app.snapshot) {
-        app.brightness = brightness_get();
-    } else {
-        app.brightness = brightness_set(brightness_get());
+    /* aplicar brillo guardado al arrancar sin reescribir estado ni marcar dirty */
+    app.brightness = brightness_get();
+    if (!app.snapshot) {
+        apply_brightness_sysfs(app.brightness);
         update_power_state(&app, 1);
     }
 
@@ -4018,6 +4110,9 @@ int main(int argc, char **argv) {
             app.next_power_ms = now + BATTERY_POLL_MS;
             update_power_state(&app, 0);
             check_battery(&app);
+            /* notbook-brightness (teclas de hardware) deja su marca sin pasar
+               por la app; programar el volcado periódico si hay cambios. */
+            if (access(DIRTY_DIR "/brightness", F_OK) == 0) app.dirty = 1;
         }
         if (app.ac_state && app.dirty &&
             (Uint32)(now - app.last_flush_ms) >= FLUSH_INTERVAL_MS) {
