@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Despliega la ISO construida a una HP Mini con notbook instalado vía SSH:
 #  - reemplaza rootfs/kernel/initramfs en /dev/sda1 sin tocar /data
-#  - sincroniza los EPUB/PDF de EBOOKS_DIR (~/Documents/ebooks) a /data/books
 #  - reinicia el equipo (salvo --no-reboot o REBOOT=0)
 #
 # Uso: scripts/deploy.sh <ip> [--no-reboot]
@@ -12,7 +11,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/.env" ]; then
   # Las variables pasadas por entorno pisan al .env (útil para pruebas).
   _env_NOTBOOK_IP="${NOTBOOK_IP-__unset__}"
-  _env_EBOOKS_DIR="${EBOOKS_DIR-__unset__}"
   _env_ISO_PATH="${ISO_PATH-__unset__}"
   _env_REBOOT="${REBOOT-__unset__}"
   _env_BUILD="${BUILD-__unset__}"
@@ -21,7 +19,6 @@ if [ -f "$ROOT/.env" ]; then
   . "$ROOT/.env"
   set +a
   [ "$_env_NOTBOOK_IP" = "__unset__" ] || NOTBOOK_IP="$_env_NOTBOOK_IP"
-  [ "$_env_EBOOKS_DIR" = "__unset__" ] || EBOOKS_DIR="$_env_EBOOKS_DIR"
   [ "$_env_ISO_PATH" = "__unset__" ] || ISO_PATH="$_env_ISO_PATH"
   [ "$_env_REBOOT" = "__unset__" ] || REBOOT="$_env_REBOOT"
   [ "$_env_BUILD" = "__unset__" ] || BUILD="$_env_BUILD"
@@ -41,7 +38,6 @@ Opciones:
 
 Configuración (.env en la raíz del repo):
   NOTBOOK_IP=192.168.1.121
-  EBOOKS_DIR=~/Documents/ebooks
   ISO_PATH=out/notbook-x86.iso
   REBOOT=1
 EOF
@@ -73,13 +69,11 @@ if [ -z "$IP" ]; then
 fi
 [ -n "$IP" ] || { usage >&2; die "falta la IP de la HP Mini (parámetro o NOTBOOK_IP en .env)"; }
 
-EBOOKS_DIR="${EBOOKS_DIR:-$HOME/Documents/ebooks}"
 ISO_PATH="${ISO_PATH:-out/notbook-x86.iso}"
 case "$ISO_PATH" in
   /*) ;;
   *) ISO_PATH="$ROOT/$ISO_PATH" ;;
 esac
-[ -d "$EBOOKS_DIR" ] || die "no existe EBOOKS_DIR: $EBOOKS_DIR (configuralo en .env)"
 if [ "$DO_REBOOT" = 1 ] && [ "$REBOOT" = 0 ]; then DO_REBOOT=0; fi
 
 command -v ssh >/dev/null 2>&1 || die "falta ssh"
@@ -199,17 +193,10 @@ mount -o remount,ro "\$BOOT" || true
 echo "sistema actualizado en \$BOOT"
 EOF
 
-say "Sincronizando EPUB/PDF desde $EBOOKS_DIR -> $IP:/data/books"
-"${SSH[@]}" "mkdir -p /data/books; rm -f /data/books/._* /data/books/.DS_Store"
-rsync -av --progress \
-  --exclude='._*' --exclude='.*' --exclude='.Trashes' \
-  --include='*.epub' --include='*.pdf' --exclude='*' \
-  "$EBOOKS_DIR"/ "$SSH_USER@$IP:/data/books/"
-
 if [ "$DO_REBOOT" = 1 ]; then
   say "Reiniciando $IP"
   "${SSH[@]}" "sync; (sleep 1; reboot) >/dev/null 2>&1 &" || true
   echo "Listo. La HP Mini está reiniciando con la nueva imagen."
 else
-  echo "Listo. Sistema y libros desplegados (sin reiniciar; reiniciá para aplicar)."
+  echo "Listo. Sistema desplegado (sin reiniciar; reiniciá para aplicar)."
 fi
