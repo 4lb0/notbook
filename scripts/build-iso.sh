@@ -114,9 +114,9 @@ cp "$LIVE"/src/*.c "$LIVE"/src/*.h /work/build/
 BUILD_ID=$(date -u +%y%m%d-%H%M)
 echo "build id: $BUILD_ID"
 ( cd /work/build
-  cc -O2 -Wall -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
+  cc -O2 -Wall -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
   cc -O2 -Wall -o evmon evmon.c
-  cc -O2 -Wall -o seed seed.c sha256.c $(pkg-config --cflags --libs mupdf) -lm
+  cc -O2 -Wall -o seed seed.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf) -lm
 )
 install -m 755 /work/build/notbook "$R/usr/local/bin/notbook"
 install -m 755 /work/build/evmon "$R/usr/local/bin/notbook-evmon"
@@ -126,7 +126,7 @@ mkdir -p "$R/usr/share/notbook"
 SEED_CACHE=/cache/seed
 SEED_KEY=$( { echo "layout-v1"; \
   find "$LIVE/books" -maxdepth 1 -type f -name '*.epub' -printf '%f %s %T@\n'; \
-  md5sum "$LIVE/src/seed.c"; \
+  md5sum "$LIVE/src/seed.c" "$LIVE/src/bookmeta.c" "$LIVE/src/bookmeta.h"; \
   find "$R/usr/share/fonts" -type f -printf '%P %s\n' 2>/dev/null; \
 } | sort | md5sum | cut -d' ' -f1)
 if [ -f "$SEED_CACHE/index.tsv" ] && [ -d "$SEED_CACHE/cache" ] && \

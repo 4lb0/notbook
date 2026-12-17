@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "sha256.h"
+#include "bookmeta.h"
 
 #define WIN_W 1024
 #define WIN_H 600
@@ -629,6 +630,7 @@ static void sanitize_field(const char *in, char *out, size_t outsz) {
 
 static unsigned fold_cp(unsigned cp) {
     if (cp < 128) return cp >= 'A' && cp <= 'Z' ? cp + 32 : cp;
+    if (cp >= 0x0300 && cp <= 0x036F) return 0; /* marcas combinantes (NFD) */
     switch (cp) {
         case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5:
         case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
@@ -1641,15 +1643,24 @@ static void save_progress(App *a) {
 /* Biblioteca                                                          */
 /* ------------------------------------------------------------------ */
 
-static CacheEnt *load_cache(int *count) {
+static CacheEnt *load_cache(int *count, int *legacy) {
     *count = 0;
+    if (legacy) *legacy = 0;
     size_t len = 0;
     char *buf = read_whole_file(INDEX_FILE, &len);
     if (!buf) return NULL;
+    char *body = buf;
+    size_t hlen = strlen(BOOKMETA_INDEX_HEADER);
+    if (len > hlen && memcmp(buf, BOOKMETA_INDEX_HEADER, hlen) == 0 && buf[hlen] == '\n') {
+        body = buf + hlen + 1;
+    } else if (legacy) {
+        *legacy = 1;
+    }
     CacheEnt *arr = NULL;
     int cap = 0, n = 0;
     char *save = NULL;
-    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+    for (char *line = strtok_r(body, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!*line) continue;
         char *fields[6];
         int nf = 0;
         char *p = line;
@@ -1689,6 +1700,7 @@ static void write_index(App *a) {
     char *buf = malloc(cap);
     if (!buf) return;
     size_t off = 0;
+    off += snprintf(buf + off, cap - off, "%s\n", BOOKMETA_INDEX_HEADER);
     for (int i = 0; i < a->nbooks; i++) {
         Book *b = &a->books[i];
         char title[512], author[512];
@@ -1714,6 +1726,9 @@ static void read_epub_meta(App *a, const char *path, char *title, char *author) 
     fz_document *doc = NULL;
     char buf[1024];
     title[0] = 0; author[0] = 0;
+    if (ends_epub(path) &&
+        bookmeta_read_epub(ctx, path, title, 512, author, 512) == 0)
+        return;
     fz_var(doc);
     fz_try(ctx) {
         doc = fz_open_document(ctx, path);
@@ -1858,7 +1873,8 @@ static int rescan_library(App *a, const char *select_id) {
     a->nfiltered = 0;
 
     int ncache = 0;
-    CacheEnt *cache = load_cache(&ncache);
+    int legacy_cache = 0;
+    CacheEnt *cache = load_cache(&ncache, &legacy_cache);
 
     DIR *d = opendir(BOOKS_DIR);
     if (d) {
@@ -1903,6 +1919,19 @@ static int rescan_library(App *a, const char *select_id) {
                 (long long)bst.st_size == (long long)st.st_size &&
                 (long long)bst.st_mtime == (long long)st.st_mtime) {
                 snprintf(b->src, sizeof b->src, "%s", bundled);
+            }
+            if (found && legacy_cache) {
+                /* Índice anterior a la extracción OPF: regenerar sólo títulos
+                   y autores desde el EPUB (conserva id/hash/portadas). */
+                char t[512] = "", au[512] = "";
+                read_epub_meta(a, book_src_path(b), t, au);
+                sanitize_field(t, t, sizeof t);
+                sanitize_field(au, au, sizeof au);
+                author_cleanup(au);
+                if (!t[0] || !au[0] || strcmp(au, "Sin autor") == 0)
+                    fill_from_filename(path, t, au);
+                if (t[0]) snprintf(b->title, sizeof b->title, "%s", t);
+                if (au[0]) snprintf(b->author, sizeof b->author, "%s", au);
             }
             if (!found) {
                 if (sha256_file(path, b->id) != 0) {

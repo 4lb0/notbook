@@ -17,6 +17,7 @@
 
 #include <mupdf/fitz.h>
 #include "sha256.h"
+#include "bookmeta.h"
 
 #define COVER_W 100
 #define COVER_H 150
@@ -283,6 +284,9 @@ static void read_meta(fz_context *ctx, const char *path, char *title, char *auth
     fz_document *doc = NULL;
     char buf[1024];
     title[0] = 0; author[0] = 0;
+    if (ends_epub(path) &&
+        bookmeta_read_epub(ctx, path, title, 512, author, 512) == 0)
+        return;
     fz_var(doc);
     fz_try(ctx) {
         doc = fz_open_document(ctx, path);
@@ -354,6 +358,7 @@ int main(int argc, char **argv) {
 
     FILE *idx = fopen(idxpath, "wb");
     if (!idx) { perror(idxpath); return 1; }
+    fprintf(idx, "%s\n", BOOKMETA_INDEX_HEADER);
 
     DIR *d = opendir(books);
     if (!d) { perror(books); return 1; }
