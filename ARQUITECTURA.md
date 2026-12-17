@@ -105,7 +105,7 @@ La app ocupa pantalla completa con lienzo lógico 1024×600 y `SDL_RenderSetLogi
 
 - **Biblioteca:** grilla 4×2 de portadas 100×150, búsqueda por título/autor insensible a acentos (plegado UTF-8), orden por lectura reciente y luego alfabético. La barra lateral muestra estado de energía/WiFi, versión y build id, y atajos.
 - **Lector:** MuPDF maqueta el EPUB con CSS propio que fuerza Merriweather, color de texto y de fondo con `!important` y `line-height` configurable. El área de lectura es de 700×528 px a 1024×600. Ajustes persistidos: tema (0 Sepia por defecto, 1 Claro, 2 Noche, 3 Ámbar), tamaño de fuente 10–28 (18 por defecto), interlineado 120–200 (175 por defecto) y visibilidad del reloj (`clock`, 0 oculta por defecto; compatible con `settings.json` sin esa clave).
-- **Reloj y huso:** la tecla `F` (biblioteca fuera de búsqueda y lector) muestra u oculta fecha (`dd/mm/aaaa`) y hora local (`HH:MM`) debajo de `Apagar` en la barra lateral; el estado se persiste en `settings.json` y la caché de sidebar compara visibilidad/fecha/hora. La hora usa el huso argentino UTC-3 sin `tzdata`: la app fija `TZ=ART3` con `setenv`/`tzset`, `/etc/TZ` también contiene `ART3` (en POSIX `ART3` equivale a UTC-3). Cuando el reloj está visible el `poll()` despierta al próximo minuto; oculto no agrega wakeups.
+- **Reloj y huso:** la tecla `H` (biblioteca fuera de búsqueda y lector) muestra u oculta fecha (`dd/mm/aaaa`) y hora local (`HH:MM`) debajo de `Apagar` en la barra lateral, centrado entre `Apagar` y la versión; el estado se persiste en `settings.json` y la caché de sidebar compara visibilidad/fecha/hora. La hora usa el huso argentino UTC-3 sin `tzdata`: la app fija `TZ=ART3` con `setenv`/`tzset`, `/etc/TZ` también contiene `ART3` (en POSIX `ART3` equivale a UTC-3). Cuando el reloj está visible el `poll()` despierta al próximo minuto; oculto no agrega wakeups.
 - **Sin notas:** el lector de notas se eliminó en `9390b22`; no hay UI, atajos ni `/data/notes`.
 
 #### Bucle de eventos y ahorro de CPU
@@ -203,7 +203,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 | Biblioteca | `PageUp` `PageDown` | Mover selección ±8 |
 | Biblioteca | `Home` `End` | Primera / última |
 | Biblioteca | `Enter` | Abrir libro seleccionado |
-| Biblioteca | `/` | Iniciar búsqueda por título/autor |
+| Biblioteca | `B` | Iniciar búsqueda por título/autor |
 | Biblioteca | `Esc` | Limpiar búsqueda activa |
 | Biblioteca | `S` | Sincronizar biblioteca |
 | Biblioteca | `W` | Selector WiFi / escaneo |
@@ -211,7 +211,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 | Biblioteca | `T` | Cambiar tema |
 | Biblioteca | `A` | Editar URL del servidor rsync |
 | Biblioteca | `[` `-` / `]` `=` `+` | Bajar / subir brillo 10 % |
-| Biblioteca | `F` | Mostrar/ocultar fecha y hora |
+| Biblioteca | `H` | Mostrar/ocultar fecha y hora |
 | Biblioteca | `Q` | Confirmar apagado |
 | Búsqueda activa | texto, `Backspace` | Escribir / borrar consulta |
 | Búsqueda activa | `Enter` | Abrir resultado seleccionado |
@@ -220,14 +220,14 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 | Lector | `→` `↓` `Espacio` `PageDown` `Enter` | Página siguiente |
 | Lector | `←` `↑` `Backspace` `PageUp` | Página anterior |
 | Lector | `Esc` | Volver a la biblioteca |
-| Lector | `-` / `+` `=` | Achicar / agrandar fuente |
+| Lector | `,` / `.` | Achicar / agrandar fuente |
 | Lector | `L` | Ciclar interlineado |
 | Lector | `T` | Cambiar tema |
 | Lector | `G` | Ir a página |
 | Lector | `C` | Lista de capítulos |
 | Lector | `W` | Selector WiFi / escaneo |
 | Lector | `[` / `]` | Bajar / subir brillo 10 % |
-| Lector | `F` | Mostrar/ocultar fecha y hora |
+| Lector | `H` | Mostrar/ocultar fecha y hora |
 | Lector | `Q` | Confirmar apagado |
 | Lista WiFi | `↑` `↓`, `Enter`, `R`, `Esc` | Elegir red u opción, aceptar, buscar de nuevo, cerrar |
 | Contraseña WiFi | texto visible, `Backspace`, `Enter`, `Esc` | Escribir, borrar, guardar y conectar, volver a la lista |

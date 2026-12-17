@@ -40,7 +40,8 @@ La app usa `ev->key.keysym.sym` de SDL (sin mirar `Shift`/modificadores).
 Actualmente acepta para incrementar texto/brillo:
 `SDLK_EQUALS`, `SDLK_PLUS` y `SDLK_KP_PLUS`; para bajar: `SDLK_MINUS` y
 `SDLK_KP_MINUS`. En la Mini `]` sin Shift da `SDLK_RIGHTBRACKET` (brillo +) y
-`+` con Shift da `SDLK_PLUS` (texto +); `F` es el reloj y `L` interlineado.
+`+` con Shift da `SDLK_PLUS`; `L` es interlineado, `,`/`.` achica/agranda
+texto, `B` abre búsqueda y `H` muestra/oculta el reloj.
 No hace falta cambiar `[`/`]`; queda pendiente probar el resto del teclado si
 se agregan nuevos atajos.
 

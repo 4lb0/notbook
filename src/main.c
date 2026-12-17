@@ -198,7 +198,7 @@ typedef struct {
     int nfiltered;
     char query[256];
     int search_active;
-    int suppress_slash;
+    int suppress_search_key;
     int sel;
 
     int mode;
@@ -2916,8 +2916,7 @@ static void apply_pending_adjust(App *a) {
 }
 
 static int is_reader_adjust_key(SDL_Keycode k) {
-    return k == SDLK_l || k == SDLK_MINUS || k == SDLK_KP_MINUS ||
-           k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS;
+    return k == SDLK_l || k == SDLK_COMMA || k == SDLK_PERIOD;
 }
 
 static void adjust_font_size(App *a, int delta) {
@@ -3865,16 +3864,16 @@ static void draw_sidebar(App *a) {
 
     static const SideKey lib_keys[] = {
         { IC_MOVE, "Mover", "←→" }, { IC_READ, "Leer", "Enter" },
-        { IC_SEARCH, "Buscar", "/" }, { IC_SYNC, "Sync", "S" }, { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
+        { IC_SEARCH, "Buscar", "B" }, { IC_SYNC, "Sync", "S" }, { IC_WIFI, "WiFi", "W" }, { IC_THEME, "Tema", "T" },
         { IC_SUN, "Brillo", "[ ]" }, { IC_SETTINGS, "Ajustes", "A" },
-        { IC_CLOCK, "Reloj", "F" }, { IC_POWER, "Apagar", "Q" }
+        { IC_CLOCK, "Reloj", "H" }, { IC_POWER, "Apagar", "Q" }
     };
     static const SideKey reader_keys[] = {
-        { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", "- +" },
+        { IC_PAGE, "Página", "←→" }, { IC_TEXT, "Texto", ", ." },
         { IC_LINE, "Interlineado", "L" }, { IC_SUN, "Brillo", "[ ]" },
         { IC_THEME, "Tema", "T" }, { IC_WIFI, "WiFi", "W" },
         { IC_GOTO, "Ir a pág.", "G" }, { IC_CHAPTERS, "Capítulos", "C" },
-        { IC_CLOCK, "Reloj", "F" }, { IC_POWER, "Apagar", "Q" }
+        { IC_CLOCK, "Reloj", "H" }, { IC_POWER, "Apagar", "Q" }
     };
     const SideKey *keys;
     int nkeys;
@@ -3888,9 +3887,9 @@ static void draw_sidebar(App *a) {
         draw_shortcut_row(a, x, ry + i * 27, w, keys[i].icon, keys[i].key, keys[i].label);
     }
     if (a->clock_show) {
-        /* Debajo de Apagar, entre la última fila (termina ~487) y versión. */
-        draw_text(a, a->f_small, a->clock_date, t->muted, cx, 491, 0, 1);
-        draw_text(a, a->f_med_b, a->clock_time, t->fg, cx, 506, 0, 1);
+        /* Centrado entre Apagar (termina ~487) y la versión (y=544). */
+        draw_text(a, a->f_small, a->clock_date, t->muted, cx, 500, 0, 1);
+        draw_text(a, a->f_med_b, a->clock_time, t->fg, cx, 515, 0, 1);
     }
     fill_round_rect(a->ren, x + 14, 538, w - 28, 1, 0, t->border, 255);
     draw_text(a, a->f_tiny, "notbook " NOTBOOK_VERSION, t->muted, cx, 544, 0, 1);
@@ -4234,9 +4233,9 @@ static void handle_key(App *a, SDL_Keycode k) {
             else if (k == SDLK_HOME) { a->sel = 0; request_frame(a); }
             else if (k == SDLK_END) { a->sel = a->nfiltered ? a->nfiltered - 1 : 0; request_frame(a); }
             return;
-        } else if (k == SDLK_SLASH) {
+        } else if (k == SDLK_b) {
             a->search_active = 1;
-            a->suppress_slash = 1;
+            a->suppress_search_key = 1;
             request_frame(a);
         } else if (k == SDLK_ESCAPE) {
             if (a->query[0]) {
@@ -4264,7 +4263,7 @@ static void handle_key(App *a, SDL_Keycode k) {
             if (a->nfiltered > 0) snprintf(keep, sizeof keep, "%s", a->books[a->filtered[a->sel]].id);
             rescan_library(a, keep);
             show_osd(a, "Biblioteca recargada: %d libros", a->nbooks);
-        } else if (k == SDLK_f) toggle_clock(a);
+        } else if (k == SDLK_h) toggle_clock(a);
         else if (k == SDLK_q) modal_confirm_power(a);
         else if (k == SDLK_LEFTBRACKET || k == SDLK_MINUS || k == SDLK_KP_MINUS) adjust_brightness(a, -10);
         else if (k == SDLK_RIGHTBRACKET || k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS) adjust_brightness(a, 10);
@@ -4286,13 +4285,13 @@ static void handle_key(App *a, SDL_Keycode k) {
         open_chapter_list(a);
     else if (k == SDLK_l)
         cycle_line_height(a);
-    else if (k == SDLK_MINUS || k == SDLK_KP_MINUS)
+    else if (k == SDLK_COMMA)
         adjust_font_size(a, -1);
-    else if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)
+    else if (k == SDLK_PERIOD)
         adjust_font_size(a, 1);
     else if (k == SDLK_t)
         toggle_theme(a);
-    else if (k == SDLK_f)
+    else if (k == SDLK_h)
         toggle_clock(a);
     else if (k == SDLK_q)
         modal_confirm_power(a);
@@ -4328,9 +4327,9 @@ static void handle_event(App *a, SDL_Event *ev) {
         }
         mapped[mo] = 0;
         const char *txt = mapped;
-        if (a->suppress_slash) {
-            a->suppress_slash = 0;
-            if (txt[0] == '/' && txt[1] == 0) return;
+        if (a->suppress_search_key) {
+            a->suppress_search_key = 0;
+            if ((txt[0] == 'b' || txt[0] == 'B') && txt[1] == 0) return;
         }
         if (a->modal == MODAL_GOTO_PAGE) {
             for (const char *p = txt; *p; p++) {
