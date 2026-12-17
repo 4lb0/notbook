@@ -59,7 +59,7 @@ make clean          # limpia artefactos de out/
 
 ### Lector, cachés y datos
 
-- MuPDF: store de 128 MB, LRU de 2 documentos con outline, acelerador nativo (`fz_open_accelerated_document`/`fz_save_accelerator`), caché de outline y layout con firma que incluye `font_size`, `line_height`, tema y `LAYOUT_VERSION`. No volver a `fz_count_pages()`/`fz_lookup_bookmark()` sobre el hilo de UI en cada apertura sin medir.
+- MuPDF: store de 128 MB, LRU de 2 documentos con outline, acelerador nativo (`fz_open_accelerated_document`/`fz_save_accelerator`) compartido entre temas (un solo `.accel` por `font_size`/`line_height`/`LAYOUT_VERSION`, con el CRC32 del CSS ajustado en memoria al abrir; no volver a separar el acelerador por tema porque invalida el layout y vuelve el reflow completo al cambiar tema), caché de outline y layout con firma que incluye `font_size`, `line_height` y `LAYOUT_VERSION`. No volver a `fz_count_pages()`/`fz_lookup_bookmark()` sobre el hilo de UI en cada apertura sin medir.
 - Las cachés se buscan en `/run/notbook/cache`, `/data/state/cache` y `/usr/share/notbook/cache`; las portadas en `/run/notbook/covers`, `/data/state/covers` y `/usr/share/notbook/covers`. El índice/portadas precomputados por `seed` viven en `/usr/share/notbook`.
 - Los EPUB incluidos se leen desde SquashFS (`/mnt/live/ro/data/books`) si tamaño y mtime coinciden con `/data/books`; mantener esa comprobación para no despertar el HDD. `fadvise(WILLNEED)` está limitado a 64 MB y diferido tras el primer frame.
 - La restauración al arranque debe copiar sólo estado chico y `progress/*.json`, ignorando `*.nbtmp`; no copiar `covers/` ni `cache/` completos a tmpfs.

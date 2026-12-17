@@ -552,8 +552,28 @@ static void layout_sig(App *a, char *out, size_t sz) {
     snprintf(out, sz, "%d-%d-v%d", a->font_size, a->line_height, LAYOUT_VERSION);
 }
 
+/* El acelerador de MuPDF guarda el conteo de páginas por capítulo y lo
+   invalida si cambia cualquier byte del CSS (incluidos sólo colores del
+   tema). El layout no depende del tema, así que se comparte un único
+   acelerador por fuente/interlineado y al abrirlo se ajusta el checksum
+   del CSS al tema actual (ver open_accel_doc). */
 static void accel_sig(App *a, char *out, size_t sz) {
-    snprintf(out, sz, "%d-%d-t%d-v%d", a->font_size, a->line_height, a->theme, LAYOUT_VERSION);
+    snprintf(out, sz, "%d-%d-v%d", a->font_size, a->line_height, LAYOUT_VERSION);
+}
+
+static uint32_t css_crc32(const char *s) {
+    uint32_t crc = 0xffffffffu;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        crc ^= *p;
+        for (int i = 0; i < 8; i++)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return crc ^ 0xffffffffu;
+}
+
+static uint32_t read_le32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static void cache_file_name(const char *id, const char *sig, const char *ext, char *out, size_t sz) {
@@ -1988,22 +2008,77 @@ static void warm_epub_cache(const char *path) {
     close(fd);
 }
 
+/* Abre el EPUB con un acelerador de MuPDF. El formato de acelerador 1.28.7
+   (cabecera de 36 bytes, versión 0x00010001) guarda en el offset 24 el CRC32
+   del CSS; se reemplaza en memoria por el del tema actual para reutilizar el
+   layout sin reflow completo al cambiar de tema. Si el formato no coincide
+   se pasa sin tocar y MuPDF decide (y cae a layout normal si no sirve). */
+static fz_document *open_accel_doc(App *a, const char *src, const char *accel_path, const char *css) {
+    FILE *f = fopen(accel_path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 36 || sz > 4 * 1024 * 1024) { fclose(f); return NULL; }
+    fseek(f, 0, SEEK_SET);
+    unsigned char *data = malloc((size_t)sz);
+    if (!data) { fclose(f); return NULL; }
+    size_t got = fread(data, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(data); return NULL; }
+    if (read_le32(data) == 0xacce1e7au &&
+        read_le32(data + 4) == 0x62755065u &&
+        read_le32(data + 8) == 0x00010001u) {
+        uint32_t sum = css_crc32(css);
+        data[24] = (unsigned char)(sum & 0xff);
+        data[25] = (unsigned char)((sum >> 8) & 0xff);
+        data[26] = (unsigned char)((sum >> 16) & 0xff);
+        data[27] = (unsigned char)((sum >> 24) & 0xff);
+    }
+    fz_context *ctx = a->mctx;
+    fz_document *doc = NULL;
+    fz_buffer *abuf = NULL;
+    fz_stream *astream = NULL;
+    fz_stream *stream = NULL;
+    fz_var(doc); fz_var(abuf); fz_var(astream); fz_var(stream);
+    fz_try(ctx) {
+        abuf = fz_new_buffer_from_copied_data(ctx, data, (size_t)sz);
+        astream = fz_open_buffer(ctx, abuf);
+        stream = fz_open_file(ctx, src);
+        doc = fz_open_accelerated_document_with_stream(ctx, src, stream, astream);
+    } fz_always(ctx) {
+        if (stream) fz_drop_stream(ctx, stream);
+        if (astream) fz_drop_stream(ctx, astream);
+        if (abuf) fz_drop_buffer(ctx, abuf);
+    } fz_catch(ctx) {
+        doc = NULL;
+    }
+    free(data);
+    return doc;
+}
+
 static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
     fz_context *ctx = a->mctx;
     char css[512];
-    char sig[32], name[128], accel_path[1200];
+    char sig[32], name[160], accel_path[1200];
     const char *src = book_src_path(b);
     build_css(a, css, sizeof css);
     accel_sig(a, sig, sizeof sig);
     cache_file_name(b->id, sig, "accel", name, sizeof name);
     int has_accel = (find_cache_file(name, accel_path, sizeof accel_path) == 0);
+    if (!has_accel) {
+        /* compatibilidad con cachés anteriores por tema (tema Sepia) */
+        char leg[180];
+        snprintf(leg, sizeof leg, "%s.%d-%d-t0-v%d.accel",
+                 b->id, a->font_size, a->line_height, LAYOUT_VERSION);
+        if (find_cache_file(leg, accel_path, sizeof accel_path) == 0) has_accel = 1;
+    }
     fz_document *doc = NULL;
     fz_var(doc);
     err[0] = 0;
     fz_try(ctx) {
         if (has_accel) {
             fz_try(ctx) {
-                doc = fz_open_accelerated_document(ctx, src, accel_path);
+                doc = open_accel_doc(a, src, accel_path, css);
             } fz_catch(ctx) {
                 doc = NULL;
             }

@@ -68,7 +68,10 @@ SDL2_ttf, KMSDRM, OpenRC, SquashFS + tmpfs overlay, ext4 `/data`).
   `fz_save_accelerator()`): persists per-chapter page counts together with
   layout metrics and CSS checksum. With a valid accelerator,
   `fz_count_pages()` is instant and does not lay out the whole book. Stored as
-  `cache/<id>.<fs>-<lh>-t<theme>-v1.accel`.
+  `cache/<id>.<fs>-<lh>-v1.accel` (one layout accelerator shared across themes;
+  the CSS CRC32 field is patched in memory to the current theme on open, since
+  theme colors do not affect layout). Legacy `-t0-` accelerator names are still
+  accepted as fallback.
 - **Resolved outline cache** (`cache/<id>.<fs>-<lh>-v1.outline`): stores titles,
   depth, and page numbers so `fz_resolve_link()` does not force layout of all
   chapters on every open. Empty outlines are cached too. Missing caches are
@@ -721,3 +724,39 @@ live USB is no longer needed to boot.
   app (QEMU sendkey or physical HP Mini).
 - Confirm battery spindown coexists with normal app (no debug-net/SSH) and
   lid/suspend/low-battery still work.
+
+---
+
+# Slow theme switching (regression after iteration 2)
+
+## Cause
+
+`accel_sig` included the theme (`<fs>-<lh>-t<theme>-v1.accel`), and MuPDF
+also stores a CRC32 of the complete CSS in the accelerator and discards all
+chapter page counts when any CSS byte changes — even though themes only change
+colors. `seed` only precomputed the Sepia theme (0), so switching to
+Claro/Noche/Ámbar for the first time had no accelerator and reflowed every
+EPUB chapter (full-book layout, back to first-version cost).
+
+## Fix (`src/main.c`, `src/seed.c`)
+
+- One shared layout accelerator per `font_size`/`line_height`/`LAYOUT_VERSION`
+  (`<id>.<fs>-<lh>-v<ver>.accel`) with no theme; `seed` writes the same name.
+- On open, `open_accel_doc()` reads the accelerator into memory and replaces
+  its CSS CRC32 field (offset 24 in MuPDF 1.28.7 format) with the CRC32 of the
+  current theme CSS. The shared layout is reused by all four themes and
+  `fz_count_pages()` stays instant.
+- Legacy `-t0-` accelerator names remain accepted as fallback (their CRC32 is
+  patched too); if missing or unrecognized, the normal unaccelerated path runs
+  and the new canonical name is saved.
+
+## Verification (native arm64 `notbook-dev` Docker, book 0 AI Engineering, p. 25)
+
+| Operation | Before | After |
+|---|---:|---:|
+| Open theme 0 (seed/legacy accelerator) | 0.07 s | 0.06–0.09 s |
+| Switch to theme 1/2/3 without own cache | 1.28–1.37 s (reflow) | 0.06–0.10 s |
+| Switch again to same theme | 0.05–0.07 s | 0.06–0.08 s |
+
+Generated BMPs for all four themes before and after are byte-identical
+(`cmp OK`).

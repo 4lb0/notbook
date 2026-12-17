@@ -77,7 +77,10 @@ notas y no se reintrodujo. El README ya no menciona atajos ni rutas de notas
   `fz_save_accelerator`): persiste el conteo de páginas por capítulo junto con
   layout y checksum del CSS. Con el acelerador válido, `fz_count_pages()` es
   instantáneo y no maqueta el libro entero. Archivos
-  `cache/<id>.<fs>-<lh>-t<tema>-v1.accel`.
+  `cache/<id>.<fs>-<lh>-v1.accel` (un único acelerador de layout compartido
+  entre temas; al abrir se ajusta en memoria el CRC32 del CSS al tema actual,
+  porque los colores del tema no afectan el layout). Se siguen aceptando como
+  fallback nombres viejos `-t0-`.
 - **Caché de outline resuelto** (`cache/<id>.<fs>-<lh>-v1.outline`): títulos,
   profundidad y página de cada capítulo/entrada, para no resolver todos los
   links con `fz_resolve_link()` en cada apertura.
@@ -838,3 +841,42 @@ configuración) quedó intacta. El USB live ya no es necesario para arrancar.
   sin latencia.
 - Confirmar en hardware que el spindown de batería convive con la app normal
   (no debug-net/SSH) y que tapa/suspensión/batería baja siguen funcionando.
+
+---
+
+# Cambio de tema lento (regresión posterior a la iteración 2)
+
+## Causa
+
+`accel_sig` incluía el tema (`<fs>-<lh>-t<tema>-v1.accel`) y MuPDF además
+guarda el CRC32 completo del CSS en el acelerador e invalida todos los conteos
+de páginas si cambia cualquier byte, aunque el tema sólo cambie colores. Como
+`seed` sólo precomputaba el tema Sepia (0) y cada tema nuevo no tenía su
+acelerador, el primer cambio a Claro/Noche/Ámbar volvía a maquetar todos los
+capítulos del EPUB (reflow completo, el mismo costo de la primera versión); en
+la HP Mini se suma la lectura del EPUB completo.
+
+## Arreglo (`src/main.c`, `src/seed.c`)
+
+- Un único acelerador de layout por `font_size`/`line_height`/`LAYOUT_VERSION`
+  (`<id>.<fs>-<lh>-v<ver>.accel`), sin tema; `seed` genera el mismo nombre.
+- Al abrirlo, `open_accel_doc()` lee el acelerador en memoria y reemplaza el
+  campo CRC32 del CSS (offset 24 del formato MuPDF 1.28.7) por el CRC32 del
+  CSS del tema actual. Así el layout compartido se reutiliza entre los 4 temas
+  y `fz_count_pages()` sigue siendo instantáneo.
+- Se mantiene compatibilidad con cachés viejas `-t0-` como fallback (se
+  parchea su CRC32 igual) y si el acelerador falta o el formato no coincide se
+  vuelve al camino normal sin acelerador y se guarda el nuevo nombre.
+
+## Verificación (Docker `notbook-dev` arm64 nativo, libro 0 AI Engineering, pág. 25)
+
+| Operación | Antes | Después |
+|---|---:|---:|
+| Abrir tema 0 (acelerador de seed/legacy) | 0.07 s | 0.06–0.09 s |
+| Cambiar a tema 1/2/3 sin caché propia | 1.28–1.37 s (reflow) | 0.06–0.10 s |
+| Segundo cambio al mismo tema | 0.05–0.07 s | 0.06–0.08 s |
+
+Los BMP generados para los 4 temas antes y después del cambio son idénticos
+byte a byte (`cmp OK`). En Linux/386 Docker el costo del reflow completo de
+la iteración 1 era ~157 ms con página 0 cacheada y ~1,3 s en este contenedor
+nativo; el cambio de tema ahora queda en el orden del frame de apertura.

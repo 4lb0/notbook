@@ -116,9 +116,9 @@ Sólo se redibuja cuando hay cambios (`need_redraw`), con temporizadores para OS
 #### Motor EPUB, cachés y memoria
 
 - **Contexto MuPDF:** store acotado a 128 MB y como máximo 2 documentos abiertos en una LRU que conserva también el outline resuelto.
-- **Acelerador MuPDF:** `fz_open_accelerated_document`/`fz_save_accelerator` guarda el conteo de páginas por capítulo según layout, tema y `LAYOUT_VERSION`. Si el acelerador es válido, abrir el libro no vuelve a maquetar todos los capítulos.
+- **Acelerador MuPDF:** `fz_open_accelerated_document`/`fz_save_accelerator` guarda el conteo de páginas por capítulo y el CRC32 del CSS. Se comparte un único archivo por `font_size`, `line_height` y `LAYOUT_VERSION` (`cache/<id>.<fs>-<lh>-v<ver>.accel`, sin tema): al abrirlo se ajusta en memoria el CRC32 del CSS al tema actual, ya que el tema sólo cambia colores y no modifica el layout. También se aceptan cachés viejas con sufijo `-t0-`. Si el acelerador es válido, abrir el libro o cambiar de tema no vuelve a maquetar todos los capítulos.
 - **Outline:** se cachea a disco (`*.outline`) con la firma de layout y se carga sin recorrer el documento.
-- **Layout:** la firma incluye `font_size`, `line_height`, tema (cuando corresponde) y `LAYOUT_VERSION`; cambiarla invalida las cachés derivadas. `seed` precomputa acelerador y outline para los ajustes por defecto.
+- **Layout:** la firma incluye `font_size`, `line_height` y `LAYOUT_VERSION`; cambiar tamaño/interlineado o `LAYOUT_VERSION` invalida las cachés derivadas. `seed` precomputa acelerador y outline para los ajustes por defecto.
 - **Texturas de página:** se renderiza con MuPDF a BGRA de 4 bytes y se sube como textura `ARGB8888` (coincide en x86). Se mantienen página actual, vecina siguiente, anterior y una textura de repuesto reutilizable; el prefetch de la página vecina se difiere ~250 ms si cruza de capítulo. La barra lateral se cachea en un render target si el renderer lo soporta.
 - **Cachés de texto:** hasta 512 entradas para ancho de texto y texturas de texto, con reset al superar ~420 entradas.
 - **Precarga:** tras el primer frame se cargan las portadas embebidas en SquashFS y se pre-renderizan títulos/autores de la biblioteca.
