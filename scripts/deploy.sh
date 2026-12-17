@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Despliega la ISO construida a una HP Mini con notbook instalado vía SSH:
 #  - reemplaza rootfs/kernel/initramfs en /dev/sda1 sin tocar /data
-#  - sincroniza los EPUB de EBOOKS_DIR (~/Documents/ebooks) a /data/books
+#  - sincroniza los EPUB/PDF de EBOOKS_DIR (~/Documents/ebooks) a /data/books
 #  - reinicia el equipo (salvo --no-reboot o REBOOT=0)
 #
 # Uso: scripts/deploy.sh <ip> [--no-reboot]
@@ -199,11 +199,11 @@ mount -o remount,ro "\$BOOT" || true
 echo "sistema actualizado en \$BOOT"
 EOF
 
-say "Sincronizando EPUB desde $EBOOKS_DIR -> $IP:/data/books"
+say "Sincronizando EPUB/PDF desde $EBOOKS_DIR -> $IP:/data/books"
 "${SSH[@]}" "mkdir -p /data/books; rm -f /data/books/._* /data/books/.DS_Store"
 rsync -av --progress \
   --exclude='._*' --exclude='.*' --exclude='.Trashes' \
-  --include='*.epub' --exclude='*' \
+  --include='*.epub' --include='*.pdf' --exclude='*' \
   "$EBOOKS_DIR"/ "$SSH_USER@$IP:/data/books/"
 
 if [ "$DO_REBOOT" = 1 ]; then

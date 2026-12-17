@@ -142,6 +142,7 @@ typedef struct {
     int total;
     int has_progress;
     long long read_at;
+    int is_pdf; /* documento de layout fijo (no CSS/layout/acelerador de EPUB) */
     int is_new; /* detectado en caliente (sync/USB) en esta sesión */
     long long fsize, fmtime;
     int layout_fs, layout_lh, layout_ver;
@@ -206,6 +207,7 @@ typedef struct {
     int mode;
     int cur_book;
     fz_document *doc;
+    int doc_is_pdf; /* el documento abierto es PDF (render fijo, sin reflow) */
     int doc_fs, doc_lh; /* layout real del documento abierto */
     int page, total;
     SDL_Texture *page_tex;
@@ -553,6 +555,16 @@ static void read_trimmed(const char *path, char *out, size_t sz) {
 static int ends_epub(const char *name) {
     size_t n = strlen(name);
     return n > 5 && strcasecmp(name + n - 5, ".epub") == 0;
+}
+
+static int ends_pdf(const char *name) {
+    size_t n = strlen(name);
+    return n > 4 && strcasecmp(name + n - 4, ".pdf") == 0;
+}
+
+/* EPUB (reflow con CSS) o PDF (layout fijo con MuPDF). */
+static int ends_book(const char *name) {
+    return ends_epub(name) || ends_pdf(name);
 }
 
 /* Busca un archivo de caché en /run/notbook/cache, /data/state/cache o
@@ -1721,6 +1733,9 @@ static void write_index(App *a) {
     free(buf);
 }
 
+/* Metadatos de EPUB (vía OPF, ver bookmeta.c) o PDF/otros (vía MuPDF).
+   En x86 fz_lookup_metadata corrompe UTF-8 en EPUB, por eso el OPF manda
+   para .epub y MuPDF se usa para PDF. */
 static void read_epub_meta(App *a, const char *path, char *title, char *author) {
     fz_context *ctx = a->mctx;
     fz_document *doc = NULL;
@@ -1853,7 +1868,7 @@ static int rescan_library(App *a, const char *select_id) {
         snprintf(keep_id, sizeof keep_id, "%s", a->books[a->filtered[a->sel]].id);
 
     /* Recordar rutas de la biblioteca anterior para marcar como nuevos sólo
-       los EPUB detectados en un rescan en caliente (sync/USB). Al arrancar
+       los libros detectados en un rescan en caliente (sync/USB). Al arrancar
        old_count=0 y no se marca ninguno: rige el orden normal. */
     int old_count = a->nbooks;
     char (*old_paths)[1024] = NULL;
@@ -1880,7 +1895,7 @@ static int rescan_library(App *a, const char *select_id) {
     if (d) {
         struct dirent *de;
         while ((de = readdir(d)) != NULL) {
-            if (!ends_epub(de->d_name)) continue;
+            if (!ends_book(de->d_name)) continue;
             char path[1024];
             snprintf(path, sizeof path, "%s/%s", BOOKS_DIR, de->d_name);
             struct stat st;
@@ -1910,6 +1925,7 @@ static int rescan_library(App *a, const char *select_id) {
             }
             snprintf(b->path, sizeof b->path, "%s", path);
             snprintf(b->src, sizeof b->src, "%s", path);
+            b->is_pdf = ends_pdf(path);
             const char *base = strrchr(path, '/');
             base = base ? base + 1 : path;
             char bundled[1200];
@@ -2058,17 +2074,42 @@ static void generate_cover(App *a, Book *b) {
     fz_document *doc = NULL;
     fz_page *page = NULL;
     fz_pixmap *pix = NULL;
+    fz_device *dev = NULL;
     fz_var(doc);
     fz_var(page);
     fz_var(pix);
+    fz_var(dev);
     fz_try(ctx) {
         doc = fz_open_document(ctx, book_src_path(b));
-        fz_layout_document(ctx, doc, 300, 450, 20);
+        if (!b->is_pdf) fz_layout_document(ctx, doc, 300, 450, 20);
         if (fz_count_pages(ctx, doc) < 1) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
         page = fz_load_page(ctx, doc, 0);
-        pix = fz_new_pixmap_from_page(ctx, page,
-                fz_scale((float)COVER_W / 300.0f, (float)COVER_H / 450.0f),
-                fz_device_rgb(ctx), 0);
+        if (b->is_pdf) {
+            /* PDF: página 1 encajada en 100x150 preservando aspecto y
+               centrada sobre fondo blanco (el pixmap mide siempre la
+               portada completa). */
+            fz_rect rect = fz_bound_page(ctx, page);
+            float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
+            if (bw <= 0 || bh <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
+            float sx = (float)COVER_W / bw, sy = (float)COVER_H / bh;
+            float scale = sx < sy ? sx : sy;
+            fz_irect cb = fz_irect_from_rect(fz_make_rect(0, 0,
+                    (float)COVER_W, (float)COVER_H));
+            pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), cb, NULL, 0);
+            fz_clear_pixmap_with_value(ctx, pix, 255);
+            fz_matrix m = fz_scale(scale, scale);
+            m.e = (float)COVER_W / 2.0f - (rect.x0 + bw / 2.0f) * scale;
+            m.f = (float)COVER_H / 2.0f - (rect.y0 + bh / 2.0f) * scale;
+            dev = fz_new_draw_device(ctx, m, pix);
+            fz_run_page(ctx, page, dev, fz_identity, NULL);
+            fz_close_device(ctx, dev);
+            fz_drop_device(ctx, dev);
+            dev = NULL;
+        } else {
+            pix = fz_new_pixmap_from_page(ctx, page,
+                    fz_scale((float)COVER_W / 300.0f, (float)COVER_H / 450.0f),
+                    fz_device_rgb(ctx), 0);
+        }
         SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, pix->w, pix->h, 24, SDL_PIXELFORMAT_RGB24);
         if (surf) {
             for (int y = 0; y < pix->h; y++) {
@@ -2083,6 +2124,7 @@ static void generate_cover(App *a, Book *b) {
             a->dirty = 1;
         }
     } fz_always(ctx) {
+        if (dev) fz_drop_device(ctx, dev);
         if (pix) fz_drop_pixmap(ctx, pix);
         if (page) fz_drop_page(ctx, page);
         if (doc) fz_drop_document(ctx, doc);
@@ -2186,6 +2228,21 @@ static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
     char css[512];
     char sig[32], name[160], accel_path[1200];
     const char *src = book_src_path(b);
+    fz_document *doc = NULL;
+    fz_var(doc);
+    err[0] = 0;
+    if (b->is_pdf) {
+        /* PDF: layout fijo propio del archivo. No se aplica CSS ni
+           fz_layout_document ni acelerador de layout de EPUB. */
+        fz_try(ctx) {
+            doc = fz_open_document(ctx, src);
+            if (fz_needs_password(ctx, doc)) fz_throw(ctx, FZ_ERROR_GENERIC, "documento protegido");
+        } fz_catch(ctx) {
+            snprintf(err, errsz, "%s", fz_caught_message(ctx));
+            if (doc) { fz_drop_document(ctx, doc); doc = NULL; }
+        }
+        return doc;
+    }
     build_css(a, css, sizeof css);
     accel_sig(a, sig, sizeof sig);
     cache_file_name(b->id, sig, "accel", name, sizeof name);
@@ -2197,9 +2254,6 @@ static fz_document *open_layout_doc(App *a, Book *b, char *err, size_t errsz) {
                  b->id, a->font_size, a->line_height, LAYOUT_VERSION);
         if (find_cache_file(leg, accel_path, sizeof accel_path) == 0) has_accel = 1;
     }
-    fz_document *doc = NULL;
-    fz_var(doc);
-    err[0] = 0;
     fz_try(ctx) {
         if (has_accel) {
             fz_try(ctx) {
@@ -2258,9 +2312,10 @@ static fz_document *doc_cache_take(App *a, Book *b) {
     for (int i = 0; i < 2; i++) {
         if (!a->doc_cache[i].doc) continue;
         if (strcmp(a->doc_cache[i].id, b->id) != 0) continue;
-        if (a->doc_cache[i].font_size == a->font_size &&
-            a->doc_cache[i].line_height == a->line_height &&
-            a->doc_cache[i].theme == a->theme) {
+        if (b->is_pdf ||
+            (a->doc_cache[i].font_size == a->font_size &&
+             a->doc_cache[i].line_height == a->line_height &&
+             a->doc_cache[i].theme == a->theme)) {
             fz_document *d = a->doc_cache[i].doc;
             a->doc_cache[i].doc = NULL;
             a->doc_cache[i].id[0] = 0;
@@ -2328,9 +2383,32 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
     fz_try(ctx) {
         fpage = fz_load_page(ctx, a->doc, page);
         fz_rect rect = fz_bound_page(ctx, fpage);
-        fz_irect bbox = fz_round_rect(rect);
-        int pw = bbox.x1 - bbox.x0;
-        int ph = bbox.y1 - bbox.y0;
+        int is_pdf = a->doc_is_pdf;
+        fz_irect bbox;
+        int pw, ph;
+        if (is_pdf) {
+            /* PDF de layout fijo: encajar la página en CONTENT_W x CONTENT_H
+               preservando el aspecto, centrada sobre fondo blanco (el PDF es
+               una página rasterizada; los colores del tema tiñen la UI y el
+               marco alrededor de la hoja). */
+            float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
+            if (bw <= 0 || bh <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
+            float sx = (float)CONTENT_W / bw, sy = (float)CONTENT_H / bh;
+            float scale = sx < sy ? sx : sy;
+            pw = (int)floorf(bw * scale + 0.5f);
+            ph = (int)floorf(bh * scale + 0.5f);
+            if (pw < 1) pw = 1;
+            if (ph < 1) ph = 1;
+            if (pw > CONTENT_W) pw = CONTENT_W;
+            if (ph > CONTENT_H) ph = CONTENT_H;
+            bbox = fz_irect_from_rect(fz_make_rect(0, 0, (float)pw, (float)ph));
+            if (bbox.x1 - bbox.x0 != pw) pw = bbox.x1 - bbox.x0;
+            if (bbox.y1 - bbox.y0 != ph) ph = bbox.y1 - bbox.y0;
+        } else {
+            bbox = fz_round_rect(rect);
+            pw = bbox.x1 - bbox.x0;
+            ph = bbox.y1 - bbox.y0;
+        }
         if (pw <= 0 || ph <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "página vacía");
         if (!a->page_pix || a->page_pix->w != pw || a->page_pix->h != ph ||
             a->page_pix->x != bbox.x0 || a->page_pix->y != bbox.y0) {
@@ -2341,7 +2419,17 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
         }
         fz_pixmap *pix = a->page_pix;
         fz_clear_pixmap_with_value(ctx, pix, 0xFF);
-        dev = fz_new_draw_device(ctx, fz_identity, pix);
+        if (is_pdf) {
+            float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
+            float sx = (float)CONTENT_W / bw, sy = (float)CONTENT_H / bh;
+            float scale = sx < sy ? sx : sy;
+            fz_matrix m = fz_scale(scale, scale);
+            m.e = (float)pw / 2.0f - (rect.x0 + bw / 2.0f) * scale;
+            m.f = (float)ph / 2.0f - (rect.y0 + bh / 2.0f) * scale;
+            dev = fz_new_draw_device(ctx, m, pix);
+        } else {
+            dev = fz_new_draw_device(ctx, fz_identity, pix);
+        }
         fz_run_page(ctx, fpage, dev, fz_identity, NULL);
         fz_close_device(ctx, dev);
         fz_drop_device(ctx, dev);
@@ -2419,7 +2507,7 @@ static void prefetch_neighbor(App *a) {
 /* true si el pasaje entre dos páginas cruza de capítulo (implica maquetar un
    capítulo nuevo en EPUB y puede tardar en el N270). */
 static int pages_cross_chapter(App *a, int p1, int p2) {
-    if (!a->doc) return 0;
+    if (!a->doc || a->doc_is_pdf) return 0;
     int cross = 0;
     fz_try(a->mctx) {
         fz_location l1 = fz_location_from_page_number(a->mctx, a->doc, p1);
@@ -2684,8 +2772,12 @@ static void open_book(App *a, int book_index) {
         total = fz_count_pages(ctx, doc);
         if (total <= 0) fz_throw(ctx, FZ_ERROR_GENERIC, "sin páginas");
         if (b->has_progress) {
-            if (b->layout_ver == LAYOUT_VERSION && b->layout_fs == a->font_size &&
-                b->layout_lh == a->line_height && b->total > 0) {
+            if (b->is_pdf) {
+                /* PDF de layout fijo: la página guardada no depende de
+                   fuente/interlineado/tema. */
+                page = b->page;
+            } else if (b->layout_ver == LAYOUT_VERSION && b->layout_fs == a->font_size &&
+                       b->layout_lh == a->line_height && b->total > 0) {
                 /* Mismo layout que cuando se guardó: la página guardada es
                    válida y evitamos el lookup_bookmark (que forzaría el
                    layout de todos los capítulos). */
@@ -2711,6 +2803,7 @@ static void open_book(App *a, int book_index) {
     if (page >= total) page = total - 1;
     close_reader_doc(a);
     a->doc = doc;
+    a->doc_is_pdf = b->is_pdf;
     a->cur_book = book_index;
     b->is_new = 0; /* al abrirlo pasa al grupo de leídos/leyendo */
     a->doc_fs = a->font_size;
@@ -2726,7 +2819,7 @@ static void open_book(App *a, int book_index) {
     a->osd[0] = 0;
     if (!from_cache) {
         load_outline(a);
-        ensure_accel_saved(a, doc, b->id);
+        if (!b->is_pdf) ensure_accel_saved(a, doc, b->id);
     }
     update_chapter(a);
     render_reader_page(a);
@@ -2879,7 +2972,7 @@ static void load_outline(App *a) {
 }
 
 static void ensure_accel_saved(App *a, fz_document *doc, const char *id) {
-    if (!doc || !id) return;
+    if (!doc || !id || a->doc_is_pdf) return;
     char sig[32], name[160], existing[1200];
     accel_sig(a, sig, sizeof sig);
     cache_file_name(id, sig, "accel", name, sizeof name);
@@ -2961,7 +3054,7 @@ static void apply_pending_adjust(App *a) {
     a->adjust_pending = 0;
     a->adjust_last_kind = ADJUST_NONE;
     a->adjust_deadline_ms = 0;
-    if (a->mode != MODE_READER || !a->doc) return;
+    if (a->mode != MODE_READER || !a->doc || a->doc_is_pdf) return;
     if (target_fs == a->font_size && target_lh == a->line_height) return;
     char b[32];
     if (kind == ADJUST_LINE_HEIGHT) {
@@ -2988,6 +3081,7 @@ static int is_reader_adjust_key(SDL_Keycode k) {
 
 static void adjust_font_size(App *a, int delta) {
     if (a->mode != MODE_READER || !a->doc) return;
+    if (a->doc_is_pdf) { show_osd(a, "PDF: tamaño fijo"); return; }
     int base = a->adjust_pending ? a->pending_font_size : a->font_size;
     int ns = base + delta;
     if (ns < 10) ns = 10;
@@ -3015,6 +3109,7 @@ static void adjust_font_size(App *a, int delta) {
 
 static void cycle_line_height(App *a) {
     if (a->mode != MODE_READER || !a->doc) return;
+    if (a->doc_is_pdf) { show_osd(a, "PDF: tamaño fijo"); return; }
     static const int steps[] = { 130, 145, 160, 175 };
     int n = (int)(sizeof(steps) / sizeof(steps[0]));
     int base = a->adjust_pending ? a->pending_line_height : a->line_height;
@@ -3134,15 +3229,23 @@ static void reader_to_library(App *a) {
 static void toggle_theme(App *a) {
     int nt = (a->theme + 1) % 4;
     if (a->mode == MODE_READER && a->doc) {
-        int idx = a->cur_book;
-        show_busy(a, "Cambiando tema", a->themes[nt].name);
-        save_progress(a);
-        close_reader_doc(a);
-        a->theme = nt;
-        save_settings(a);
-        open_book(a, idx);
-        clear_busy(a);
-        if (a->mode == MODE_READER) show_osd(a, "Tema: %s", a->themes[a->theme].name);
+        if (a->doc_is_pdf) {
+            /* El pixmap del PDF no depende del tema (hoja blanca centrada):
+               sólo cambian fondo/marco/barra lateral, sin reabrir el PDF. */
+            a->theme = nt;
+            save_settings(a);
+            show_osd(a, "Tema: %s", a->themes[a->theme].name);
+        } else {
+            int idx = a->cur_book;
+            show_busy(a, "Cambiando tema", a->themes[nt].name);
+            save_progress(a);
+            close_reader_doc(a);
+            a->theme = nt;
+            save_settings(a);
+            open_book(a, idx);
+            clear_busy(a);
+            if (a->mode == MODE_READER) show_osd(a, "Tema: %s", a->themes[a->theme].name);
+        }
     } else {
         a->theme = nt;
         save_settings(a);
@@ -3557,7 +3660,7 @@ static void draw_library(App *a) {
             draw_text(a, a->f_small, "Esc limpia la búsqueda", t->muted, 434, 316, 600, 1);
         } else {
             draw_text(a, a->f_ui, "No hay libros en /data/books", t->fg, 434, 280, 760, 1);
-            draw_text(a, a->f_small, "Poné EPUBs ahí o sincronizá con S", t->muted, 434, 316, 760, 1);
+            draw_text(a, a->f_small, "Poné EPUBs o PDFs ahí o sincronizá con S", t->muted, 434, 316, 760, 1);
         }
     } else {
         int start = (a->sel / 8) * 8;
@@ -3615,8 +3718,17 @@ static void draw_reader(App *a) {
     set_color(a->ren, t->bg, 255);
     SDL_RenderClear(a->ren);
     if (a->page_tex) {
-        SDL_Rect dst = { PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
-        SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
+        if (a->doc_is_pdf) {
+            /* El pixmap del PDF ya viene encajado en CONTENT_W x CONTENT_H:
+               se dibuja a tamaño real centrado, sin estirarlo. */
+            int w = a->page_tex_w, h = a->page_tex_h;
+            SDL_Rect dst = { PAGE_X + (CONTENT_W - w) / 2,
+                             PAGE_Y + (CONTENT_H - h) / 2, w, h };
+            SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
+        } else {
+            SDL_Rect dst = { PAGE_X, PAGE_Y, CONTENT_W, CONTENT_H };
+            SDL_RenderCopy(a->ren, a->page_tex, NULL, &dst);
+        }
     } else {
         draw_text(a, a->f_ui, "Cargando página…", t->muted, WIN_W / 2, 280, 0, 1);
     }

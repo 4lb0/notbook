@@ -1,7 +1,7 @@
 #!/bin/sh
-# Importa EPUBs desde pendrives USB conectados a /data/books.
+# Importa EPUBs y PDFs desde pendrives USB conectados a /data/books.
 # Soporta particiones de datos (vfat/ext4/etc.) y también el pendrive live de
-# notbook (busca /live/rootfs.squashfs y copia sus /data/books/*.epub).
+# notbook (busca /live/rootfs.squashfs y copia sus /data/books/*.epub/*.pdf).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 if [ "${NOTBOOK_IMPORT_BOOT:-0}" != 1 ] && [ ! -e /run/notbook-ready ]; then
   exit 0
@@ -31,7 +31,7 @@ modprobe -q exfat 2>/dev/null || true
 copy_tree() {
   dir=$1
   [ -d "$dir" ] || return 0
-  find "$dir" -maxdepth 4 -type f -iname '*.epub' 2>/dev/null | while read -r f; do
+  find "$dir" -maxdepth 4 -type f \( -iname '*.epub' -o -iname '*.pdf' \) 2>/dev/null | while read -r f; do
     base=${f##*/}
     if [ ! -e "$BOOKS/$base" ]; then
       if cp -a "$f" "$BOOKS/$base" 2>/dev/null; then
