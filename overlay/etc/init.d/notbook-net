@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Red de arranque y SSH de diagnóstico (sólo clave pública)"
+
+depend() {
+  need localmount
+  after notbook-data
+}
+
+start() {
+  ebegin "Iniciando red y SSH"
+  ( /usr/local/bin/notbook-net-boot ) </dev/null >/var/log/notbook-net-boot.log 2>&1 &
+  eend 0
+}

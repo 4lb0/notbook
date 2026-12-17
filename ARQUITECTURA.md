@@ -25,7 +25,7 @@ BIOS
                  ├─ default:
                  │   ├─ notbook-data → /data + restauración de estado en /run/notbook
                  │   ├─ notbook-evmon → tapa, botón de encendido, brillo
-                 │   └─ notbook-debug-net (solo ISO debug)
+                 │   └─ notbook-net → sshd (clave pública) + Ethernet DHCP
                  └─ inittab:
                      ├─ tty1 → notbook-start → bucle de /usr/local/bin/notbook
                      └─ ttyS0 → consola serie de diagnóstico
@@ -35,7 +35,7 @@ BIOS
 |---|---|---|---|
 | Arranque | `initramfs/init` | Encontrar el medio, montar SquashFS + overlay y cambiar de raíz | `initramfs/init` |
 | Bootloader | isolinux / extlinux | Menú live, instalar, logs; arranque BIOS/USB | `boot/isolinux.cfg`, `notbook-install` |
-| Sistema | OpenRC + scripts | Splash, montaje de datos, energía, WiFi, sync, importación USB | `overlay/`, `overlay-debug/` |
+| Sistema | OpenRC + scripts | Splash, montaje de datos, energía, WiFi, sync, sshd, importación USB | `overlay/` |
 | Aplicación | `notbook` | Biblioteca, lector EPUB, temas, WiFi, sincronización, energía | `src/main.c` |
 | Monitor hardware | `notbook-evmon` | Tapa, botón de encendido y teclas de brillo por evdev | `src/evmon.c` |
 | Precómputo | `seed` | Índice, portadas y cachés iniciales de layout/outline | `src/seed.c` |
@@ -73,17 +73,14 @@ El rootfs es inmutable: los cambios de sistema viven en el overlay en RAM y se p
 
 El sistema instalado arranca con `live_media=hdd`; el initramfs encuentra el SquashFS en `/dev/sda1` y `/data` en `/dev/sda2`.
 
-### ISO de depuración / desarrollo
+### SSH de diagnóstico y WiFi local en la ISO común
 
-`make iso-debug` (variable `DEBUG_SSH=1`) compila con `-DNOTBOOK_DEBUG_BUILD` y añade `overlay-debug/`:
+Hay una sola ISO común (`make iso`), sin variante debug:
 
-- `openssh-server` sólo con autenticación por clave pública (`PermitRootLogin prohibit-password`, sin password, `PerSourcePenalties no`).
-- La clave pública de la máquina de build se copia desde `~/.ssh/id_ed25519.pub` a `out/debug_authorized_keys` y termina en `/root/.ssh/authorized_keys`.
-- El servicio `notbook-debug-net` arranca `sshd` (puerto 22), levanta Ethernet por DHCP y, si no hay IP, reintenta WiFi con `/run/notbook/wifi.tsv`. Antecede las redes de `/etc/notbook/debug-wifi.tsv` generado desde el archivo local `localwifi` (línea 1 SSID, línea 2 contraseña; modo 600).
-- En ISO debug la WiFi nunca se apaga automáticamente y el splash Plymouth no se registra en `sysinit`.
-- La app se identifica como `notbook 0.4d`. La ISO de producción no incluye `overlay-debug`, `openssh-server` ni `localwifi`, y se identifica como `notbook 0.4`.
-
-`localwifi` está en `.gitignore` y nunca debe commitearse ni mostrarse en logs.
+- Incluye `openssh-server` sólo con autenticación por clave pública (`PermitRootLogin prohibit-password`, sin password, `PerSourcePenalties no`). La clave pública de la máquina de build se copia desde `~/.ssh/id_ed25519.pub` a `out/authorized_keys` y termina en `/root/.ssh/authorized_keys`.
+- El servicio `notbook-net` arranca `sshd` (puerto 22) en el puerto 22 y levanta Ethernet por DHCP si hay interfaz. Si no hay red (por ejemplo arranque en batería con WiFi apagada) `sshd` queda escuchando y responde apenas se prenda la WiFi desde el botón o `W`.
+- Si existe el archivo local `localwifi` (línea 1 SSID, línea 2 contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600); `notbook-data-mount` lo antepone a `/run/notbook/wifi.tsv` al arrancar. `localwifi` está en `.gitignore` y nunca debe commitearse ni mostrarse en logs.
+- La app se identifica como `notbook 0.4`.
 
 ## Sistema en ejecución
 
@@ -91,9 +88,9 @@ El sistema instalado arranca con `live_media=hdd`; el initramfs encuentra el Squ
 
 `scripts/build-iso.sh` registra los servicios:
 
-- `sysinit`: `devfs`, `dmesg`, `udev`, `udev-trigger` y `notbook-splash` (producción).
+- `sysinit`: `devfs`, `dmesg`, `udev`, `udev-trigger` y `notbook-splash`.
 - `boot`: `modules`, `sysctl`, `hostname`, `bootmisc`, `seedrng`, `localmount`.
-- `default`: `notbook-data` y `notbook-evmon`; en debug también `notbook-debug-net`.
+- `default`: `notbook-data`, `notbook-evmon` y `notbook-net`.
 - `shutdown`: `mount-ro`, `killprocs`, `savecache`.
 
 No se usa `udev-settle`; `notbook-splash` y `notbook-start` esperan acotadamente a `/dev/dri/card0` (hasta ~5 s) y la app espera `/run/notbook-ready` (hasta 60 s) antes de abrirse.
@@ -157,9 +154,12 @@ El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `bright
 
 ### WiFi, red, sincronización y USB
 
-- **WiFi (`b43`/BCM4312):** firmware incluido en `firmware/b43`. Al arrancar, `notbook-wifi-off` mantiene la radio bloqueada por `rfkill` y el LED apagado sin descargar el módulo (descargarlo vuelve a encender el LED en la HP Mini). `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` se serializan con `/run/notbook-wifi.lock` (con timeout acotado) y usan las marcas `wifi_keep`/`wifi_wanted` para evitar que el apagado de arranque corte una conexión iniciada por el usuario. Los procesos daemonizados (`wpa_supplicant`, `rsyncd`, `smbd`) se lanzan cerrando el fd del lock (`8>&-`): si lo heredan, retienen el `flock` y la siguiente pulsación de `W` o `S` queda colgada. En ISO debug la WiFi nunca se apaga automáticamente al arrancar o sincronizar, pero **Apagar WiFi** desde `W` sí la apaga (y desconecta SSH hasta que se vuelva a prender o reinicie). El apagado manual es "suave": mata `wpa_supplicant`/`udhcpc`, limpia la IP, deja `wlan0` arriba sin asociar, marca `/run/notbook/wifi_off` (la app lo trata como apagado) y pone el LED en rojo (`trigger=none`, `brightness=0`). No usa `rfkill block` porque eso detiene el core de `b43` y el hardware vuelve al LED azul; encender/escanear/conectar (`wifi_up`) borra la marca y restaura el LED azul.
+- **WiFi (`b43`/BCM4312):** firmware incluido en `firmware/b43`. `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` se serializan con `/run/notbook-wifi.lock` (timeout acotado) y usan las marcas `wifi_keep`/`wifi_wanted`. Los daemonizados (`wpa_supplicant`, `rsyncd`, `smbd`) se lanzan cerrando el fd del lock (`8>&-`) para no retener el `flock` y colgar el próximo `W`/`S`.
+- **LED y apagado suave:** apagada = ámbar/rojo, activada = azul. `rfkill block` o descargar `b43` detiene el core y el hardware queda azul; por eso el apagado (manual desde `W`, `boot-off`, sincronización en batería o desenchufe) mata `wpa_supplicant`/`udhcpc`, limpia la IP, deja `wlan0` arriba sin asociar, marca `/run/notbook/wifi_off` y pone `trigger=none` + `brightness=0`. `wifi_up` borra la marca y restaura `trigger=phy0radio` + `brightness=255`.
+- **Botón físico:** el slide apaga WLAD (GPIO `0x4b8` bit 6) y el EC deja `0x83 = 0x61` (`BUST=0`, `WLAN/BLUE=0`). La app escucha `/dev/rfkill`; al detectar el apagado re-habilita `EC 0x83 | 0x0C` y `WLAD` manteniendo `BUST=0`, espera `hard=0` y hace soft-off ámbar. Mientras `wifi_physical_off` sondea `EC 0x83 bit 4 (BUST)` cada 500 ms; al pasar a 1 reconecta y muestra **Buscando redes…**.
+- **Política de energía:** al arrancar enchufada conecta las redes guardadas; si no hay o falla, abre `W`. Al arrancar con batería queda apagada en ámbar. Si se desenchufa estando prendida, el uevent de `power_supply` dispara un apagado suave una sola vez; después el usuario puede volver a prenderla con el botón o `W` en batería. No hay acción especial al suspender/reanudar.
 - **Selector WiFi (`W`):** `notbook-wifi scan` prende la radio y lista hasta 8 SSID por señal, mostrando el estado actual (`Conectado a «SSID» · IP`, encendido sin conexión o apagado). Al elegir una red se pide contraseña visible con cursor (vacío = red abierta; si ya estaba guardada se precarga); Enter guarda hasta 16 redes en `/run/notbook/wifi.tsv` (`SSID<TAB>PSK`) y conecta específicamente a esa red (`NOTBOOK_WIFI_SSID`) con `wpa_supplicant` + `udhcpc`, escribiendo el SSID activo en `/run/notbook/wifi-current`. `R` vuelve a escanear. El mismo modal permite **Desconectar WiFi** (corta asociación/IP y servicios pero deja la radio disponible para escanear o elegir otra red), **Borrar red guardada** (lista con scroll, Enter/Supr borra) y **Apagar WiFi** (explícito; limpia marcas y bloquea radio).
-- **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), prende WiFi temporalmente usando las redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; con batería apaga la WiFi al terminar salvo marca de permanencia, con AC o en debug mantiene red y servicios. Al cerrar el modal la app reindexa la biblioteca.
+- **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), prende WiFi temporalmente usando las redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; con batería apaga la WiFi al terminar (soft-off ámbar) salvo marca de permanencia, con AC mantiene red y servicios. Al cerrar el modal la app reindexa la biblioteca.
 - **Compartir en red:** `notbook-rsyncd` (módulo `/books` en `/data/books`, puerto 8730) y `notbook-smbd` (Samba, recurso `[books]` en `/data/books`, usuario `notbook`, SMB2, puerto 445) se levantan sólo cuando hay red activa.
 - **Importación USB:** una regla udev (`99-notbook-usb.rules`) y el sondeo cada 5 s en biblioteca llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
 
@@ -167,8 +167,7 @@ El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `bright
 
 Todo el build principal corre en Docker `linux/386` (imagen `notbook-build-x86` desde `Dockerfile`), con `Makefile`:
 
-- `make iso`: construye `out/notbook-x86-YYYYMMDD.iso` (symlink `out/notbook-x86.iso`).
-- `make iso-debug`: construye la ISO debug con `DEBUG_SSH=1`.
+- `make iso`: construye `out/notbook-x86-YYYYMMDD.iso` (symlink `out/notbook-x86.iso`), con SSH de diagnóstico y `localwifi` local si existe.
 - `make data`: genera `out/data.img` ext4 con label `notbook-data` y los 23 EPUB (`DATA_SIZE=1G` por defecto).
 - `make all`: `iso` + `data`.
 - `make preview`: compila la app en `Dockerfile.dev` y genera capturas con SDL dummy/software en `out/preview/out/*.png` sin armar ISO ni QEMU.
@@ -177,15 +176,15 @@ Todo el build principal corre en Docker `linux/386` (imagen `notbook-build-x86` 
 
 `scripts/build-iso.sh`:
 
-1. Instala los paquetes de `packages/rootfs.txt` y copia `overlay/` (más `overlay-debug/` si `DEBUG_SSH=1`).
+1. Instala los paquetes de `packages/rootfs.txt`, copia `overlay/` y configura `sshd` (clave pública de `out/authorized_keys`) y `localwifi.tsv` si existe.
 2. Copia libros a `/data/books` y firmware `b43` a `/lib/firmware`.
-3. Compila `notbook`, `evmon` y `seed` con `cc -O2` contra MuPDF/SDL2/SDL2_ttf; define `NOTBOOK_BUILD_ID="$(date -u +%y%m%d-%H%M)"` y, en debug, `NOTBOOK_DEBUG_BUILD`.
+3. Compila `notbook`, `evmon` y `seed` con `cc -O2` contra MuPDF/SDL2/SDL2_ttf; define `NOTBOOK_BUILD_ID="$(date -u +%y%m%d-%H%M)"`.
 4. Ejecuta `seed` o reutiliza la caché de build `/cache/seed` (clave por versión de layout, nombres/tamaños/mtimes de libros, hash de `seed.c` y fuentes): índice, portadas y caché de layout/outline.
 5. Genera el initramfs con `mkinitfs` usando `initramfs/init` y el set de features `base ata scsi usb cdrom ext4 squashfs overlay nvme mmc virtio live`.
 6. Limpia el rootfs y arma `rootfs.squashfs` con zstd nivel 12 y bloques de 256 KB.
 7. Arma la ISO híbrida con syslinux e `xorriso`.
 
-El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y en `/var/log/notbook.log` junto a la versión (`notbook 0.4` o `0.4d`), para distinguir exactamente qué ISO está corriendo.
+El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y en `/var/log/notbook.log` junto a la versión (`notbook 0.4`), para distinguir exactamente qué ISO está corriendo.
 
 ## Seguridad y alcance actual
 

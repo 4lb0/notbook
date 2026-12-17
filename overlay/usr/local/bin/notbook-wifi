@@ -216,7 +216,7 @@ connect() {
 
 disconnect() {
   # Desconecta sin bloquear la radio: queda lista para escanear o elegir
-  # otra red desde W. No toca /etc/notbook/debug-mode.
+  # otra red desde W.
   rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current "$OFF_MARK"
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
@@ -236,11 +236,15 @@ case "${1:-}" in
   connect) connect "$@" ;;
   disconnect) disconnect ;;
   off)
-    # Apagado manual explícito desde W: funciona también en ISO debug.
-    # La política de debug (no apagar automáticamente al arrancar/sincronizar)
-    # se mantiene en overlay-debug y en notbook-sync, no acá.
+    # Apagado explícito (W, desenchufe, arranque en batería): soft-off en
+    # ámbar manteniendo el core de b43 activo.
     wifi_down
     ;;
-  *) echo "uso: $0 scan|connect [SSID]|disconnect|off" >&2; exit 1 ;;
+  boot-off)
+    # Apagado inicial salvo que la app/usuario ya haya pedido WiFi.
+    [ -e /run/notbook/wifi_keep ] || [ -e "$WANTED" ] && exit 0
+    wifi_down
+    ;;
+  *) echo "uso: $0 scan|connect [SSID]|disconnect|off|boot-off" >&2; exit 1 ;;
 esac
 

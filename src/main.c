@@ -14,9 +14,17 @@
 #include <glob.h>
 #include <ifaddrs.h>
 #include <linux/input.h>
+#include <linux/netlink.h>
 #include <net/if.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#if defined(__i386__) || defined(__x86_64__)
+#include <sys/io.h>
+#define NB_HAS_IOPORT 1
+#else
+#define NB_HAS_IOPORT 0
+#endif
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <math.h>
@@ -37,11 +45,7 @@
 
 #define WIN_W 1024
 #define WIN_H 600
-#ifdef NOTBOOK_DEBUG_BUILD
-#define NOTBOOK_VERSION "0.4d"
-#else
 #define NOTBOOK_VERSION "0.4"
-#endif
 #ifndef NOTBOOK_BUILD_ID
 #define NOTBOOK_BUILD_ID "dev"
 #endif
@@ -226,6 +230,9 @@ typedef struct {
     int wifi_up;
     int wifi_hard_blocked;
     int wifi_searching;
+    int wifi_physical_off;
+    int wifi_button_pending;
+    int wifi_unplug_pending;
 
     /* Tipografía del lector (v2: tamaño e interlineado ajustables) */
     int font_size;
@@ -305,6 +312,8 @@ static int g_input_fds[MAX_INPUT_FDS];
 static int g_ninput_fds = 0;
 static int g_rfkill_fd = -1;
 static int g_rfkill_changed = 0;
+static int g_uevent_fd = -1;
+static int g_power_changed = 0;
 
 static int evbit_set(const unsigned long *bits, int code) {
     return (bits[code / (8 * sizeof(long))] >> (code % (8 * sizeof(long)))) & 1UL;
@@ -333,10 +342,23 @@ static void open_input_fds(void) {
     /* /dev/rfkill avisa por poll() los cambios de radio (botón físico o
        software), sin agregar sondeo periódico al equipo en reposo. */
     g_rfkill_fd = open("/dev/rfkill", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    /* Los uevent de power_supply avisan enchufe/desenchufe al instante. */
+    g_uevent_fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
+                         NETLINK_KOBJECT_UEVENT);
+    if (g_uevent_fd >= 0) {
+        struct sockaddr_nl sa;
+        memset(&sa, 0, sizeof sa);
+        sa.nl_family = AF_NETLINK;
+        sa.nl_groups = 1;
+        if (bind(g_uevent_fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+            close(g_uevent_fd);
+            g_uevent_fd = -1;
+        }
+    }
 }
 
 static void input_wait(int timeout_ms) {
-    struct pollfd pfds[MAX_INPUT_FDS + 1];
+    struct pollfd pfds[MAX_INPUT_FDS + 2];
     int nfds = g_ninput_fds;
     for (int i = 0; i < g_ninput_fds; i++) {
         pfds[i].fd = g_input_fds[i];
@@ -347,6 +369,14 @@ static void input_wait(int timeout_ms) {
     if (g_rfkill_fd >= 0) {
         rfkill_pos = nfds;
         pfds[nfds].fd = g_rfkill_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    int uevent_pos = -1;
+    if (g_uevent_fd >= 0) {
+        uevent_pos = nfds;
+        pfds[nfds].fd = g_uevent_fd;
         pfds[nfds].events = POLLIN;
         pfds[nfds].revents = 0;
         nfds++;
@@ -364,6 +394,14 @@ static void input_wait(int timeout_ms) {
                 uint8_t type, op, soft, hard;
             } __attribute__((packed)) ev;
             while (read(g_rfkill_fd, &ev, sizeof ev) > 0) g_rfkill_changed = 1;
+        }
+        if (uevent_pos >= 0 && (pfds[uevent_pos].revents & POLLIN)) {
+            char buf[1024];
+            ssize_t n;
+            while ((n = recv(g_uevent_fd, buf, sizeof buf, 0)) > 0) {
+                if (memmem(buf, (size_t)n, "power_supply", 12))
+                    g_power_changed = 1;
+            }
         }
     }
 }
@@ -1085,6 +1123,71 @@ static void battery_read(App *a) {
     a->battery_charging = charging;
 }
 
+/* HP Mini 110: el slide físico apaga WLAD (GPIO 0x4b8 bit 6) y el EC
+   actualiza 0x83 (WLAN/BLUE a 0 y BUST a 0). Eso detiene el core de b43 y
+   el LED queda azul por hardware. Para conservar el LED ámbar/rojo, la app
+   re-habilita WLAD y WLAN/BLUE dejando BUST=0 (estado físico apagado) y
+   sondea BUST para detectar cuándo el slide vuelve a on. */
+#if NB_HAS_IOPORT
+static int g_nb_ioport_state = 0; /* 0 sin inicializar, 1 ok, -1 error */
+static int nb_ioport_init(void) {
+    if (g_nb_ioport_state) return g_nb_ioport_state > 0 ? 0 : -1;
+    if (ioperm(0x62, 1, 1) != 0 || ioperm(0x66, 1, 1) != 0 ||
+        ioperm(0x4b8, 1, 1) != 0) {
+        g_nb_ioport_state = -1;
+        return -1;
+    }
+    g_nb_ioport_state = 1;
+    return 0;
+}
+
+static int nb_ec_wait_ibf(void) {
+    for (int i = 0; i < 100000; i++)
+        if (!(inb(0x66) & 0x02)) return 0;
+    return -1;
+}
+
+static int nb_ec_read(int reg) {
+    if (nb_ioport_init() != 0) return -1;
+    if (nb_ec_wait_ibf() != 0) return -1;
+    outb(0x80, 0x66);
+    if (nb_ec_wait_ibf() != 0) return -1;
+    outb((unsigned char)reg, 0x62);
+    for (int i = 0; i < 100000; i++)
+        if (inb(0x66) & 0x01) return inb(0x62);
+    return -1;
+}
+
+static int nb_ec_write(int reg, int val) {
+    if (nb_ioport_init() != 0) return -1;
+    if (nb_ec_wait_ibf() != 0) return -1;
+    outb(0x81, 0x66);
+    if (nb_ec_wait_ibf() != 0) return -1;
+    outb((unsigned char)reg, 0x62);
+    if (nb_ec_wait_ibf() != 0) return -1;
+    outb((unsigned char)val, 0x62);
+    nb_ec_wait_ibf();
+    return 0;
+}
+
+static int wifi_physical_switch_on(void) {
+    int ec = nb_ec_read(0x83);
+    if (ec < 0) return 1;
+    return (ec & 0x10) != 0; /* BUST: estado del slide físico */
+}
+
+static int wifi_hw_override_on(void) {
+    int ec = nb_ec_read(0x83);
+    if (ec < 0) return -1;
+    if (nb_ec_write(0x83, ec | 0x0C) != 0) return -1; /* WLAN + BLUE */
+    outb((unsigned char)(inb(0x4b8) | 0x40), 0x4b8);   /* WLAD=1 */
+    return 0;
+}
+#else
+static int wifi_physical_switch_on(void) { return 1; }
+static int wifi_hw_override_on(void) { return -1; }
+#endif
+
 static int wifi_hard_blocked_now(void) {
     glob_t g;
     if (glob("/sys/class/rfkill/rfkill*", 0, NULL, &g) == 0) {
@@ -1219,6 +1322,7 @@ static void update_power_state(App *a, int force) {
     int old_present = a->battery_present, old_pct = a->battery_pct;
     int old_charging = a->battery_charging, old_wifi = a->wifi_up;
     int old_ac = a->ac_state;
+    int was_unplugged = (old_ac == 1);
     char old_ip[32];
     snprintf(old_ip, sizeof old_ip, "%s", a->net_ip);
     int mains = ac_is_online();
@@ -1235,6 +1339,7 @@ static void update_power_state(App *a, int force) {
             logmsg("aviso: no pude aplicar política de disco");
         logmsg("alimentación: %s", plugged ? "AC (disco siempre activo)" : "batería");
     }
+    if (was_unplugged && !plugged) a->wifi_unplug_pending = 1;
     if (force || wifi != a->wifi_up)
         a->wifi_up = wifi;
     int changed = (old_present != a->battery_present) || (old_pct != a->battery_pct) ||
@@ -2136,6 +2241,11 @@ static void show_notice(App *a, const char *title, const char *body) {
 }
 
 static void wifi_scan_and_show(App *a) {
+    if (a->wifi_physical_off) {
+        show_osd(a, "WiFi apagado por el botón físico");
+        a->need_redraw = 1;
+        return;
+    }
     a->wifi_was_active = wifi_is_active();
     a->wifi_searching = 1;
     snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
@@ -2252,6 +2362,71 @@ static void wifi_button_on(App *a) {
                     "WiFi encendido, pero no se encontró una red guardada. Usá W para elegir una red.");
     }
     a->need_redraw = 1;
+}
+
+/* El botón físico apagó la radio. Se re-habilita el hardware para poder
+   mostrar LED ámbar/rojo y se apaga la WiFi por software (sin asociación). */
+static void wifi_physical_off(App *a) {
+    if (a->suspending) return;
+    if (wifi_hw_override_on() != 0)
+        logmsg("wifi: no pude re-habilitar WLAD/EC para el LED");
+    for (int i = 0; i < 60; i++) {
+        if (!wifi_hard_blocked_now()) break;
+        usleep(50000);
+    }
+    system(WIFI_BIN " off >/dev/null 2>&1");
+    a->wifi_physical_off = 1;
+    a->wifi_button_pending = 0;
+    a->wifi_searching = 0;
+    if (a->modal == MODAL_WIFI_LIST || a->modal == MODAL_WIFI_PASS ||
+        a->modal == MODAL_WIFI_SAVED)
+        a->modal = MODAL_NONE;
+    update_power_state(a, 1);
+    show_osd(a, "WiFi apagado (botón físico)");
+    a->need_redraw = 1;
+}
+
+/* Desenchufe AC -> batería: apaga la WiFi una vez (después el usuario la
+   puede volver a prender desde el botón físico o W). */
+static void wifi_unplug_off(App *a) {
+    if (a->suspending) return;
+    if (!a->wifi_up && access(WIFI_OFF_MARK, F_OK) == 0) return;
+    system(WIFI_BIN " off >/dev/null 2>&1");
+    a->wifi_searching = 0;
+    a->wifi_physical_off = 0;
+    if (a->modal == MODAL_WIFI_LIST || a->modal == MODAL_WIFI_PASS ||
+        a->modal == MODAL_WIFI_SAVED)
+        a->modal = MODAL_NONE;
+    update_power_state(a, 1);
+    show_osd(a, "Desenchufado: WiFi apagado");
+    a->need_redraw = 1;
+}
+
+/* Arranque enchufada: conecta las redes guardadas; si no puede, abre W. */
+static void wifi_boot_connect(App *a) {
+    if (a->wifi_physical_off) return;
+    a->wifi_searching = 1;
+    snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
+    snprintf(a->modal_body, sizeof a->modal_body, "Conectando WiFi…");
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
+    a->modal = MODAL_SYNC;
+    a->osd[0] = 0;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+    int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+    a->wifi_searching = 0;
+    a->modal = MODAL_NONE;
+    update_power_state(a, 1);
+    if (rc == 0) {
+        load_saved_wifi(a);
+        if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
+        else show_osd(a, "WiFi conectado");
+        a->need_redraw = 1;
+    } else {
+        logmsg("wifi: no conectó al arranque; abro selector W");
+        wifi_scan_and_show(a);
+    }
 }
 
 static void open_settings(App *a) {
@@ -2744,6 +2919,11 @@ static void do_poweroff(App *a) {
 }
 
 static void trigger_sync(App *a) {
+    if (a->wifi_physical_off) {
+        show_notice(a, "Actualizar biblioteca",
+                    "La WiFi está apagada con el botón físico. Prendela desde el botón para sincronizar.");
+        return;
+    }
     int before = a->nbooks;
     char keep_id[65] = "";
     if (a->nfiltered > 0 && a->sel >= 0 && a->sel < a->nfiltered)
@@ -4158,28 +4338,61 @@ int main(int argc, char **argv) {
         unlink(RUN_DIR "/.firstboot");
         unlink("/data/state/.firstboot");
     }
-    if (first_boot || app.nbooks == 0) {
-        if (app.nsaved_wifi > 0) trigger_sync(&app);
-        else wifi_scan_and_show(&app);
+    if (!app.snapshot && !wifi_physical_switch_on()) {
+        app.wifi_physical_off = 1;
+        wifi_physical_off(&app);
     }
+    /* Arranque: con AC conecta las redes guardadas (si falla abre W);
+       con batería queda apagada en ámbar. */
+    if (!app.wifi_physical_off && app.ac_state)
+        wifi_boot_connect(&app);
 
     app.next_power_ms = SDL_GetTicks() + BATTERY_POLL_MS;
     Uint32 next_usb_ms = SDL_GetTicks() + USB_POLL_MS;
+    Uint32 next_btn_ms = 0;
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
         reap_children(&app);
+        if (g_power_changed) {
+            g_power_changed = 0;
+            update_power_state(&app, 0);
+        }
+        if (app.wifi_unplug_pending) {
+            app.wifi_unplug_pending = 0;
+            wifi_unplug_off(&app);
+        }
         if (g_rfkill_changed) {
             g_rfkill_changed = 0;
             int was_active = app.wifi_up;
             int was_hard = app.wifi_hard_blocked;
             update_power_state(&app, 0);
-            if (was_hard && !app.wifi_hard_blocked) {
-                logmsg("wifi: botón físico encendió la radio");
-                wifi_button_on(&app);
-            } else if (!was_active && app.wifi_up) {
+            if (!was_hard && app.wifi_hard_blocked) {
+                logmsg("wifi: botón físico apagó la radio");
+                wifi_physical_off(&app);
+            } else if (was_hard && !app.wifi_hard_blocked) {
+                if (wifi_physical_switch_on()) {
+                    logmsg("wifi: botón físico encendió la radio");
+                    app.wifi_physical_off = 0;
+                    wifi_button_on(&app);
+                } else {
+                    logmsg("wifi: radio restaurada para LED con botón físico en off");
+                }
+            } else if (!was_active && app.wifi_up && !app.wifi_physical_off) {
                 logmsg("wifi: radio encendida");
                 wifi_button_on(&app);
             }
+        }
+        if (app.wifi_physical_off && (Sint32)(now - next_btn_ms) >= 0) {
+            next_btn_ms = now + 500;
+            if (wifi_physical_switch_on()) {
+                app.wifi_physical_off = 0;
+                app.wifi_button_pending = 1;
+                logmsg("wifi: botón físico encendió (EC)");
+            }
+        }
+        if (app.wifi_button_pending && app.modal == MODAL_NONE) {
+            app.wifi_button_pending = 0;
+            wifi_button_on(&app);
         }
         /* En el lector no hace falta sondear USB periódicamente; al volver a
            la biblioteca se revisa una vez (menos wakeups en reposo). */

@@ -6,6 +6,7 @@ openrc
 eudev
 eudev-libs
 udev-init-scripts
+openssh-server
 kmod
 util-linux
 e2fsprogs

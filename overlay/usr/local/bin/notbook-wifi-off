@@ -1,53 +1,5 @@
 #!/bin/sh
-# Apaga la radio WiFi y el LED azul al arrancar.
-# b43 se carga y queda con la radio bloqueada por rfkill (driver cargado para
-# controlar el LED; la radio queda apagada). Si se descarga el módulo, en la
-# HP Mini el LED vuelve a prenderse.
+# Apagado inicial de WiFi: deja la radio en soft-off con LED ámbar, salvo
+# que la app/usuario ya haya pedido WiFi (wifi_keep/wifi_wanted).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-WANTED=/run/notbook/wifi_wanted
-LOCK=/run/notbook-wifi.lock
-
-# No apagar si la app/usuario ya pidió WiFi (primer arranque, tecla W, sync).
-# La marca wifi_keep/wifi_wanted la crea notbook-wifi/notbook-sync; el apagado
-# explícito desde la app usa `notbook-wifi off`, que sí limpia las marcas.
-mkdir -p /run/notbook
-[ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
-if command -v flock >/dev/null 2>&1; then
-  exec 8>"$LOCK"
-  flock -w 20 8 || exit 0
-fi
-[ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
-rm -f /run/notbook/wifi-current /run/notbook/wifi_off
-/usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
-/usr/local/bin/notbook-smbd stop 2>/dev/null || true
-
-leds_off() {
-  for led in /sys/class/leds/*; do
-    [ -e "$led" ] || continue
-    case "${led##*/}" in
-      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
-        echo none > "$led/trigger" 2>/dev/null || true
-        echo 0 > "$led/brightness" 2>/dev/null || true
-        ;;
-    esac
-  done
-}
-
-rfkill block bluetooth 2>/dev/null || true
-rfkill block all 2>/dev/null || true
-modprobe -q b43 2>/dev/null || modprobe -q b43legacy 2>/dev/null || true
-# esperar a que b43 registre la interfaz/rfkill (carga de firmware incluida)
-i=0
-while [ "$i" -lt 50 ]; do
-  if ls /sys/class/net/wlan* >/dev/null 2>&1; then break; fi
-  sleep 0.2
-  i=$((i + 1))
-done
-sleep 0.5
-rfkill block wifi 2>/dev/null || true
-rfkill block all 2>/dev/null || true
-for i in 1 2 3; do
-  leds_off
-  sleep 0.2
-done
-exit 0
+exec /usr/local/bin/notbook-wifi boot-off

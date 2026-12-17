@@ -33,7 +33,7 @@ Versión actual: `notbook 0.4` (build id UTC visible en la barra lateral y en `/
 
 - **Probado en la HP Mini real:** arranque live desde USB, biblioteca/lector, KMSDRM con renderer `opengles2` (modo real 1024×576 escalado desde 1024×600), WiFi `b43` con SSID/contraseña especiales, HDD `standby` con `-B 127 -S 12`, wake con lectura `O_DIRECT`, flush sin cambios sin despertar el disco, y la app ociosa con espera bloqueante (`poll()` sobre evdev) en ~0 jiffies/10 s.
 - **Sistema instalado en disco interno:** `/dev/sda1` quedó actualizado con el rootfs debug/desarrollo (`notbook 0.4d`, app normal en tty1 + SSH + WiFi siempre activa) preservando `/dev/sda2` (`/data`). Falta confirmar físicamente el reinicio sin USB.
-- **Pendiente de validación física final:** reinicio del sistema instalado en `/dev/sda1`, re-medición de initramfs sin montar el HDD antes de encontrar el USB, prueba de teclado/atajos sobre la app con el `poll()` de entrada, y spindown con la app normal (sin debug-net) junto a tapa/suspensión/batería baja.
+- **Pendiente de validación física final:** reinicio del sistema instalado en `/dev/sda1`, re-medición de initramfs sin montar el HDD antes de encontrar el USB, prueba de teclado/atajos sobre la app con el `poll()` de entrada, y spindown con la app normal junto a tapa/suspensión/batería baja.
 - **Backlog:** lector RSS offline y compartir artículos/libros. Las notas se quitaron del código en `9390b22` y no están presentes.
 
 El detalle de rendimiento, decisiones de HDD y validación real está en [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
@@ -49,10 +49,9 @@ El detalle de rendimiento, decisiones de HDD y validación real está en [PERFOR
 Todo el build corre dentro de Docker `linux/386` mediante el `Makefile`:
 
 ```bash
-make iso            # compila app/evmon/seed y arma out/notbook-x86.iso (producción)
+make iso            # compila app/evmon/seed y arma out/notbook-x86.iso (común, con SSH)
 make data           # arma out/data.img (ext4, label notbook-data)
 make all            # iso + data
-make iso-debug      # ISO debug/desarrollo con red automática + sshd (no producción)
 make preview        # capturas de UI en Docker -> out/preview/out/*.png
 make run            # QEMU visible con ISO + data.img
 make run-headless   # QEMU sin ventana; capturas con SHOT=/ruta.ppm SHOT_AFTER=60
@@ -68,9 +67,9 @@ dd if=out/notbook-x86.iso of=/dev/rdiskX bs=4m
 
 Al arrancar la ISO, el menú de `isolinux` ofrece **notbook (live USB)**, **Instalar notbook en el disco** (borra el disco interno y pide confirmar escribiendo `s`) y **notbook (logs)**. La instalación crea una partición de sistema de 1 GB (`notbook-boot`, extlinux + squashfs) y una partición de datos con el resto (`notbook-data`). Ver [Instalación y sistema](ARQUITECTURA.md#instalación-y-arranque) para el detalle.
 
-### ISO de depuración / desarrollo
+### SSH de diagnóstico y WiFi local
 
-`make iso-debug` genera `out/notbook-x86-debug.iso` con la app normal, `openssh-server`, red automática (Ethernet DHCP y WiFi guardada/local) y `sshd` root autorizado con la clave pública de la máquina que construye (`~/.ssh/id_ed25519.pub`). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo en esa ISO en `/etc/notbook/debug-wifi.tsv` (modo 600). En modo debug la WiFi nunca se apaga automáticamente (sólo con **Apagar WiFi** manual desde `W`). No incluir esta variante en producción.
+Hay una sola ISO común (`make iso`). Incluye `openssh-server` sólo con clave pública: la clave de la máquina que construye (`~/.ssh/id_ed25519.pub`) se copia a `out/authorized_keys` y queda autorizada para root (sin password). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600). Al arrancar enchufada intenta conectar la WiFi; si no puede abre el selector `W`. Con batería arranca con WiFi apagada.
 
 ## Uso rápido
 
@@ -108,8 +107,7 @@ La tabla completa de atajos, flujos de diálogos, WiFi, rsync y persistencia est
 .
 ├── src/                  # main.c (lector), seed.c (índice/portadas), evmon.c, sha256.c/h
 ├── initramfs/init        # initramfs: busca medio, squashfs + overlay, switch_root
-├── overlay/              # sistema: OpenRC, inittab, notbook-* scripts y configs
-├── overlay-debug/        # sólo ISO debug: red automática, sshd, wifi siempre activa
+├── overlay/              # sistema: OpenRC, inittab, notbook-* scripts, sshd y configs
 ├── boot/isolinux.cfg     # menú de arranque: instalar / live / logs
 ├── packages/rootfs.txt   # paquetes Alpine del rootfs
 ├── scripts/              # build-iso.sh, build-data.sh, preview, QEMU

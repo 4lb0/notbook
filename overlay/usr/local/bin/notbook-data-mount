@@ -40,6 +40,24 @@ start() {
       done
     fi
   fi
+  # WiFi local opcional incluida en la ISO (modo 600): se antepone a las
+  # redes guardadas para conectar sola en el primer arranque.
+  if [ -r /etc/notbook/localwifi.tsv ]; then
+    IFS="$(printf '\t')" read -r dssid dpsk < /etc/notbook/localwifi.tsv || true
+    if [ -n "$dssid" ]; then
+      tmp=/tmp/notbook-wifi.merged
+      printf '%s\t%s\n' "$dssid" "$dpsk" > "$tmp"
+      if [ -r /run/notbook/wifi.tsv ]; then
+        while IFS="$(printf '\t')" read -r s p; do
+          [ -n "$s" ] || continue
+          [ "$s" = "$dssid" ] && continue
+          printf '%s\t%s\n' "$s" "$p" >> "$tmp"
+        done < /run/notbook/wifi.tsv
+      fi
+      mv -f "$tmp" /run/notbook/wifi.tsv
+      chmod 600 /run/notbook/wifi.tsv
+    fi
+  fi
   # Semilla de índice precomputado en el live (evita hashear libros en el
   # primer arranque si no hay estado persistente).
   if [ ! -e /run/notbook/index.tsv ] && [ -f /usr/share/notbook/index.tsv ]; then
@@ -50,8 +68,9 @@ start() {
   # Importar EPUBs de pendrives USB en segundo plano (la app reindexa al
   # detectar usb-imported). Sin pendrive el script sale sin tocar el HDD.
   ( export NOTBOOK_IMPORT_BOOT=1; exec /usr/local/bin/notbook-import-usb ) </dev/null >/dev/null 2>&1 &
-  # WiFi y Bluetooth apagados por defecto (se prenden solo durante sync).
-  # Con nice bajo para no competir con el primer frame de la biblioteca.
+  # WiFi arranca apagada en soft-off ámbar; la app conecta sola si está
+  # enchufada (y si falla abre W). Con nice bajo para no competir con el
+  # primer frame de la biblioteca.
   ( exec nice -n 19 /usr/local/bin/notbook-wifi-off ) </dev/null >/dev/null 2>&1 &
 }
 

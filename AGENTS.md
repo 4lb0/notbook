@@ -6,8 +6,8 @@ notbook es un OS mínimo hecho a medida para la HP Mini 110-1000 (Atom N270, 2 G
 
 - **No convertir notbook en un Linux genérico.** Nada de Xorg/Wayland, D-Bus, audio, swap, escritorios ni frameworks pesados. La app es SDL2 + MuPDF sobre KMSDRM. Toda la UI y los mensajes de la app van en español.
 - **Sin notas.** La feature de notas se eliminó en `9390b22`; no reintroducir UI, atajos ni `/data/notes` salvo pedido explícito.
-- **Sin secretos en el repo.** `localwifi` (SSID en línea 1, contraseña en línea 2) está en `.gitignore`; nunca commitearlo, copiarlo a la documentación ni imprimir la contraseña en logs. La ISO debug lleva `/etc/notbook/debug-wifi.tsv` (modo 600) sólo dentro de la ISO. `out/` también está ignorado.
-- **Producción y debug separados.** Todo lo de `overlay-debug/`, `openssh-server`, red automática, WiFi siempre activa y `localwifi` entra sólo con `make iso-debug` (`DEBUG_SSH=1`). Nunca filtrarlo a la ISO de producción.
+- **Sin secretos en el repo.** `localwifi` (SSID en línea 1, contraseña en línea 2) está en `.gitignore`; nunca commitearlo, copiarlo a la documentación ni imprimir la contraseña en logs. La ISO común lleva `/etc/notbook/localwifi.tsv` (modo 600) sólo dentro de la ISO. `out/` también está ignorado.
+- **Una sola ISO común con SSH de diagnóstico.** No hay ISO debug separada. La ISO común incluye `openssh-server` con root sólo por clave pública (`~/.ssh/id_ed25519.pub` → `authorized_keys`, sin password, `PerSourcePenalties no`), `notbook-net-boot` (sshd + Ethernet DHCP) y `localwifi` local si existe. Las reglas de WiFi son las de la app (AC/batería/botón), no “WiFi siempre activa”.
 - **No correr acciones destructivas sin autorización explícita.** `notbook-install` reparticiona y borra el disco interno; grabar con `dd` sobre `/dev/rdiskX` destruye el dispositivo. Nunca ejecutarlos contra discos del host ni sobre la HP Mini sin confirmación del usuario. Si se actualiza sólo el sistema en la HP Mini, preservar `/dev/sda2` (`/data`).
 - **No hacer push a `main`, `qa`, `beta` o `prod`** sin aprobación explícita del usuario. Commitear temprano en español; no usar force-push. `out/` no se commitea.
 
@@ -16,8 +16,7 @@ notbook es un OS mínimo hecho a medida para la HP Mini 110-1000 (Atom N270, 2 G
 El build corre en Docker `linux/386`:
 
 ```bash
-make iso            # out/notbook-x86-YYYYMMDD.iso + symlink out/notbook-x86.iso (producción)
-make iso-debug      # out/notbook-x86-debug-YYYYMMDD.iso + symlink; usa ~/.ssh/id_ed25519.pub y localwifi
+make iso            # out/notbook-x86-YYYYMMDD.iso + symlink; incluye SSH clave pública y localwifi
 make data           # out/data.img (ext4, label notbook-data, DATA_SIZE=1G)
 make all            # iso + data
 make preview        # capturas UI en Dockerfile.dev con SDL dummy/software -> out/preview/out/*.png
@@ -28,9 +27,9 @@ make clean          # limpia artefactos de out/
 ```
 
 - La imagen de build es `Dockerfile`; `Dockerfile.dev` sólo sirve para previews.
-- `scripts/build-iso.sh` compila `src/main.c`, `src/evmon.c` y `src/seed.c` con `-O2` y define `NOTBOOK_BUILD_ID` UTC (`YYMMDD-HHMM`). No hardcodear el build id. La versión está en `src/main.c`: `0.4` producción y `0.4d` con `NOTBOOK_DEBUG_BUILD`.
+- `scripts/build-iso.sh` compila `src/main.c`, `src/evmon.c` y `src/seed.c` con `-O2` y define `NOTBOOK_BUILD_ID` UTC (`YYMMDD-HHMM`). No hardcodear el build id. La versión está en `src/main.c`: `0.4`.
 - Caché de seed del build: `/cache/seed` (volumen Docker `notbook-cache-x86`). Si se cambia el layout o `seed.c`, la clave cambia y se regenera; si se cambia la maqueta, subir `LAYOUT_VERSION` en `src/main.c` y `src/seed.c` y actualizar las firmas de caché.
-- Al correr suites o runners de test, prefijar con `tlock` (regla del entorno) y no dejarlos en background. No hay suite formal de hardware: validar con preview, QEMU y, cuando corresponda, ISO debug por SSH.
+- Al correr suites o runners de test, prefijar con `tlock` (regla del entorno) y no dejarlos en background. No hay suite formal de hardware: validar con preview, QEMU y, cuando corresponda, la ISO común por SSH.
 - Antes de commitear/pushear según corresponda: `git status`, verificar que no aparezcan `localwifi`, `out/` ni binarios, y que los enlaces relativos de la documentación apunten a archivos existentes.
 
 ## Invariantes de arquitectura que no hay que romper
@@ -68,17 +67,20 @@ make clean          # limpia artefactos de out/
 
 ### WiFi, red, USB y debug
 
-- `b43` está blacklisteado al arranque; `notbook-wifi-off` bloquea la radio y apaga LEDs sin descargar el módulo (si se descarga, el LED azul se enciende en la HP Mini). `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` comparten `/run/notbook-wifi.lock` y las marcas `wifi_keep`/`wifi_wanted`. No romper esa sincronización: fue un bug real de carrera. Los procesos daemonizados que esos scripts lanzan (`wpa_supplicant`, `rsyncd`, `smbd`) deben cerrar el fd del lock (`8>&-`) para no retenerlo y colgar el próximo `W`/`S`.
-- `/run/notbook/wifi.tsv` es la fuente viva de redes guardadas (hasta 16; SSID `<TAB>` PSK, PSK vacío = abierta). `notbook-sync` no debe leer `/data/state/wifi.tsv` directamente para no resucitar redes borradas antes del flush. En ISO debug (`/etc/notbook/debug-mode`) la WiFi nunca se apaga automáticamente (sí con el apagado manual `notbook-wifi off` desde `W`) y `notbook-debug-net` antecede la red de `debug-wifi.tsv`. El apagado manual deja `/run/notbook/wifi_off`, mantiene `wlan0` arriba sin asociar y pone el LED rojo con el core de `b43` activo; `rfkill block` apaga el core y deja el LED azul por hardware. `wifi_up` debe borrar la marca y restaurar el trigger `phy0radio`/brightness 255.
-- `notbook-import-usb` no debe tocar `/data` ni hacer `sync` si no hay dispositivos removibles. `notbook-sync` prende WiFi sólo durante la operación y respeta la política de apagado (salvo AC/debug/marca de permanencia).
-- `sshd` de debug: sólo clave pública, root sin password, `PerSourcePenalties no` (OpenSSH 10.6 penalizaba sesiones repetidas). No agregar autenticación por password.
+- `b43` está blacklisteado al arranque; los scripts lo cargan explícitamente. `notbook-wifi`, `notbook-sync` y `notbook-wifi-off` comparten `/run/notbook-wifi.lock` y las marcas `wifi_keep`/`wifi_wanted`. No romper esa sincronización: fue un bug real de carrera. Los procesos daemonizados que esos scripts lanzan (`wpa_supplicant`, `rsyncd`, `smbd`) deben cerrar el fd del lock (`8>&-`) para no retenerlo y colgar el próximo `W`/`S`.
+- **LED WiFi:** apagada = ámbar/rojo; activada = azul. `rfkill block`/descargar `b43` apaga el core y deja el LED azul por hardware. El apagado (manual, `boot-off`, sync en batería o desenchufe) es soft-off: mata `wpa_supplicant`/`udhcpc`, limpia IP, deja `wlan0` arriba sin asociar, marca `/run/notbook/wifi_off` y pone `trigger=none` + `brightness=0` con el core activo. `wifi_up` borra la marca y restaura `trigger=phy0radio` + `brightness=255`.
+- **Botón físico (HP Mini):** el slide apaga WLAD (GPIO `0x4b8` bit 6) y el EC deja `0x83 = 0x61` (`BUST=0`, `WLAN/BLUE=0`). La app escucha `/dev/rfkill`; al detectar off re-habilita `EC 0x83 | 0x0C` y `WLAD` dejando `BUST=0`, espera a que `b43` vea `hard=0` y hace soft-off ámbar. Mientras `wifi_physical_off` sondea `EC 0x83 bit 4 (BUST)` cada 500 ms; al volver a 1 reconecta y muestra “Buscando redes…”. No romper ese orden: si se hace `rfkill block` o se apaga antes de re-habilitar WLAD, el LED queda azul.
+- `/run/notbook/wifi.tsv` es la fuente viva de redes guardadas (hasta 16; SSID `<TAB>` PSK, PSK vacío = abierta). `notbook-sync` no debe leer `/data/state/wifi.tsv` directamente para no resucitar redes borradas antes del próximo flush. `notbook-data-mount` antepone `/etc/notbook/localwifi.tsv` de la ISO si existe.
+- **Política de energía WiFi:** al arrancar con AC conecta redes guardadas (si falla o no hay, abre `W`); al arrancar con batería queda apagada en ámbar. Si se desenchufa estando prendida, se apaga una vez (evento uevent de `power_supply`); después el usuario puede volver a prenderla con botón físico o `W` estando en batería y no se vuelve a apagar sola hasta otro desenchufe. No hacer nada especial en suspensión/reanudación.
+- `notbook-import-usb` no debe tocar `/data` ni hacer `sync` si no hay dispositivos removibles. `notbook-sync` prende WiFi sólo durante la operación y respeta la política de apagado (salvo AC/marca de permanencia).
+- `sshd`: sólo clave pública, root sin password, `PerSourcePenalties no` (OpenSSH 10.6 penalizaba sesiones repetidas). No agregar autenticación por password.
 
 ## Validación
 
 1. **Compilación:** `make iso` y revisar warnings; comprobar que la app empaquetada sea la nueva versión/build id.
 2. **UI:** `make preview` y mirar las capturas generadas (`library`, `reader`, `chapters`, `wifi`, `goto` en temas). Para cambios de interacción, validar con `make run-headless` y `SHOT`.
 3. **QEMU:** `make all && make run-headless` (o `make run`). Revisar logs en `/var/log/notbook.log` vía consola serie o SSH de la ISO debug. QEMU no sirve para medir rendimiento real del N270.
-4. **Hardware real (HP Mini):** construir `make iso-debug`, grabarla a un pendrive (con autorización y verificando el dispositivo), bootear y entrar por `ssh root@<ip>` con la clave de la Mac (`~/.ssh/id_ed25519`). La IP se ve en la barra lateral, en `/var/log/notbook-debug-net.log` o por DHCP; en mediciones previas fue `192.168.1.121`, pero puede cambiar. Evitar escaneos de puertos y `nc` contra el puerto 22 (el `sshd` debug ya tiene `PerSourcePenalties no`, pero no provocar bloqueos innecesarios). Verificar siempre build id antes de medir.
+4. **Hardware real (HP Mini):** construir `make iso`, grabarla a un pendrive (con autorización y verificando el dispositivo), bootear y entrar por `ssh root@<ip>` con la clave de la Mac (`~/.ssh/id_ed25519`). La IP se ve en la barra lateral, en `/var/log/notbook-net-boot.log` o por DHCP; en mediciones previas fue `192.168.1.121`, pero puede cambiar. Evitar escaneos de puertos y `nc` contra el puerto 22 (el `sshd` ya tiene `PerSourcePenalties no`, pero no provocar bloqueos innecesarios). Verificar siempre build id antes de medir.
 5. **Mediciones y pendientes:** registrar resultados reales en [PERFORMANCE.md](PERFORMANCE.md) y su espejo [REPORT_EN.md](REPORT_EN.md), distinguiendo QEMU/Docker de hardware real. Pendientes físicos conocidos: reinicio sin USB del sistema instalado en `/dev/sda1` (`notbook 0.4d`, build `261216-1651`), re-medición de dmesg/initramfs sin montar el HDD antes de encontrar el USB, teclado/atajos con el `poll()` nuevo, y spindown con app normal + tapa/suspensión/batería baja.
 
 ## Documentación que mantener sincronizada

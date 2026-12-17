@@ -20,22 +20,16 @@ DOCKER_RUN := docker run --rm --platform $(PLATFORM) \
   -v $(CACHE):/cache \
   -e ALPINE_BRANCH=$(ALPINE_BRANCH) -e ZSTD_LEVEL=$(ZSTD_LEVEL)
 
-.PHONY: image iso iso-debug data all run run-headless preview dev-image sync-daemon shell clean
+.PHONY: image iso data all run run-headless preview dev-image sync-daemon shell clean
 
 image:
 	docker build --platform $(PLATFORM) -t $(IMAGE) .
 
 iso: image
 	mkdir -p out
-	$(DOCKER_RUN) $(IMAGE) /notbook/scripts/build-iso.sh
-
-# ISO SOLO para depuración/desarrollo: red automática + sshd root con la
-# clave pública de esta máquina (~/.ssh/id_ed25519.pub). No usar en producción.
-iso-debug: image
-	mkdir -p out
-	@if [ -f "$$HOME/.ssh/id_ed25519.pub" ]; then cp "$$HOME/.ssh/id_ed25519.pub" out/debug_authorized_keys; \
+	@if [ -f "$$HOME/.ssh/id_ed25519.pub" ]; then cp "$$HOME/.ssh/id_ed25519.pub" out/authorized_keys; \
 	  else echo "WARN: falta ~/.ssh/id_ed25519.pub"; fi
-	$(DOCKER_RUN) -e DEBUG_SSH=1 $(IMAGE) /notbook/scripts/build-iso.sh
+	$(DOCKER_RUN) $(IMAGE) /notbook/scripts/build-iso.sh
 
 data: image
 	mkdir -p out

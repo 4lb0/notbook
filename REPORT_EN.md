@@ -470,13 +470,13 @@ off by default). Therefore:
   unit test and QEMU without WiFi hardware), lid/suspend/low-battery, and
   destructive HDD installation.
 
-To enable real-hardware validation, a separate debug ISO was added at
-`out/notbook-x86-debug.iso` (`make iso-debug`), **not part of the production
-ISO**: it includes `openssh-server`, automatic network setup (Ethernet DHCP plus
-saved-WiFi fallback) and root `sshd` authorized with this Mac's public key
-(`~/.ssh/id_ed25519.pub`). Boot it on the HP Mini, read its IP from the sidebar
-or `/var/log/notbook-debug-net.log`, and `ssh root@<ip>` to run pending hardware
-tests.
+For real-hardware validation, the common ISO (`make iso`) includes
+`openssh-server` with root `sshd` authorized by this Mac's public key
+(`~/.ssh/id_ed25519.pub`), `notbook-net` (sshd + Ethernet DHCP), and optional
+local `localwifi` as `/etc/notbook/localwifi.tsv` (mode 600). There is no
+separate debug ISO anymore; the app reports `notbook 0.4`. Boot it on the HP
+Mini, read its IP from the sidebar, `/var/log/notbook-net-boot.log`, or DHCP,
+and `ssh root@<ip>`.
 
 ## Reported problem: WiFi no longer connecting
 
@@ -613,11 +613,11 @@ QEMU TCG timings were not used as performance evidence.
   recovery validation.
 - Notes remain intentionally absent (removed in `9390b22`).
 
-## Delivered ISOs (iteration 3)
+## Delivered ISO (iteration 3)
 
-- Production: `out/notbook-x86.iso` (no SSH/debug scripts).
-- Debug/development: `out/notbook-x86-debug.iso` (`make iso-debug`, automatic
-  network + root `sshd` with this Mac's public key).
+- Single common ISO: `out/notbook-x86.iso` (`make iso`), with root `sshd` by
+  public key only, `notbook-net` (sshd + Ethernet DHCP), and optional local
+  `localwifi` as `/etc/notbook/localwifi.tsv` (mode 600).
 
 
 ## Version/build identification on every ISO
@@ -629,15 +629,14 @@ Starting with version 0.4, every ISO shows `notbook 0.4` plus a UTC build ID
 always identifiable even when semantic versions match.
 
 
-## Final version/debug-ISO adjustments
+## Final version/common-ISO adjustments
 
-- Production version: `notbook 0.4` + UTC build ID.
-- Debug ISO version: `notbook 0.4d` + UTC build ID (`NOTBOOK_DEBUG_BUILD`).
-- `localwifi` (two lines: SSID, PSK) is included only in the debug ISO as
-  `/etc/notbook/debug-wifi.tsv` (mode 600); `notbook-debug-net` prepends it to
-  `/run/notbook/wifi.tsv` for automatic connection. In debug mode WiFi is never
-  turned off (`/etc/notbook/debug-mode`, overridden `notbook-wifi-off`,
-  `notbook-wifi off` and `notbook-sync` keep the radio on).
+- Single version: `notbook 0.4` + UTC build ID.
+- `localwifi` (two lines: SSID, PSK) is included only inside the common ISO as
+  `/etc/notbook/localwifi.tsv` (mode 600); `notbook-data-mount` prepends it to
+  `/run/notbook/wifi.tsv` at boot. There is no `/etc/notbook/debug-mode` or
+  separate debug ISO; WiFi follows the AC/battery/button policy documented in
+  `ARQUITECTURA.md`.
 
 
 ---

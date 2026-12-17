@@ -154,13 +154,7 @@ wifi_on() {
 }
 
 wifi_off() {
-  # En ISO debug/desarrollo la WiFi nunca se apaga.
-  if [ -e /etc/notbook/debug-mode ]; then
-    mkdir -p /run/notbook
-    touch "$WANTED" /run/notbook/wifi_keep
-    return 0
-  fi
-  rm -f "$WANTED" /run/notbook/wifi-current /run/notbook/wifi_off
+  rm -f "$WANTED" /run/notbook/wifi-current
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
@@ -168,14 +162,20 @@ wifi_off() {
     killall udhcpc 2>/dev/null || true
     killall wpa_supplicant 2>/dev/null || true
     ip addr flush dev "$IFACE" 2>/dev/null || true
-    ip link set "$IFACE" down 2>/dev/null || true
-    sleep 1
   fi
-  # No descargar b43: al descargarlo el LED azul de la HP Mini vuelve a prenderse.
-  rfkill block wifi 2>/dev/null || true
-  rfkill block all 2>/dev/null || true
+  # Soft-off: no rfkill block (apagaría el core de b43 y el LED volvería
+  # azul). Dejar wlan0 arriba sin asociar y forzar LED ámbar/rojo.
+  rm -f /run/notbook/wifi_off
+  rfkill unblock wifi 2>/dev/null || true
+  rfkill unblock all 2>/dev/null || true
+  if [ -n "$IFACE" ]; then
+    ip link set "$IFACE" up 2>/dev/null || true
+  fi
+  sleep 1
+  touch /run/notbook/wifi_off
   for i in 1 2 3; do
     for led in /sys/class/leds/*; do
+      [ -e "$led" ] || continue
       case "${led##*/}" in
         *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
           echo none > "$led/trigger" 2>/dev/null || true
@@ -184,7 +184,7 @@ wifi_off() {
     done
     sleep 0.2
   done
-  log "WiFi apagado (radio bloqueada, LED apagado)"
+  log "WiFi apagado (soft-off, LED ámbar)"
 }
 
 eth_on() {
@@ -230,7 +230,7 @@ fi
 if [ "$WIFI_USED" = 1 ]; then
   sync_ssid=$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
   [ -n "$sync_ssid" ] && printf '%s\n' "$sync_ssid" > /run/notbook/wifi-current
-  if [ -e /run/notbook/wifi_keep ] || [ -e /etc/notbook/debug-mode ] || ac_online; then
+  if [ -e /run/notbook/wifi_keep ] || ac_online; then
     /usr/local/bin/notbook-rsyncd start 2>/dev/null 8>&- || true
     /usr/local/bin/notbook-smbd start 2>/dev/null 8>&- || true
     log "dejo WiFi conectado (rsync/Samba externos en puerto 8730)"

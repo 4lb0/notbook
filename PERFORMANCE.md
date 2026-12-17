@@ -552,13 +552,13 @@ por defecto). Por lo tanto, en esta iteración:
   código/pruebas unitarias y QEMU sin hardware WiFi), tapa/suspensión/batería,
   instalación destructiva en HDD.
 
-Para habilitar la validación real se agregó la ISO de depuración
-`out/notbook-x86-debug.iso` (`make iso-debug`), que **no forma parte de la ISO
-de producción**: incluye `openssh-server`, red automática (Ethernet DHCP y
-fallback a redes WiFi guardadas) y `sshd` root con la clave pública de esta Mac
-(`~/.ssh/id_ed25519.pub`). El uso previsto es bootearla en la HP Mini, obtener
-su IP (visible en la barra lateral o en `/var/log/notbook-debug-net.log`) y
-entrar por `ssh root@<ip>` para correr las pruebas de hardware pendientes.
+Para habilitar la validación real, la ISO común (`make iso`) incluye
+`openssh-server` con `sshd` root autorizado con la clave pública de esta Mac
+(`~/.ssh/id_ed25519.pub`), `notbook-net` (sshd + Ethernet DHCP) y `localwifi`
+local si existe como `/etc/notbook/localwifi.tsv` (modo 600). Ya no hay una ISO
+debug separada: la app se identifica como `notbook 0.4`. El uso previsto es
+bootearla en la HP Mini, obtener su IP (barra lateral,
+`/var/log/notbook-net-boot.log` o DHCP) y entrar por `ssh root@<ip>`.
 
 ## Problema reportado: WiFi dejó de conectar
 
@@ -712,9 +712,9 @@ funcionalidad/rutas/KMSDRM/SSH.
 
 ## ISO entregada (iteración 3)
 
-- Producción: `out/notbook-x86.iso` (sin SSH ni scripts de depuración).
-- Depuración/desarrollo: `out/notbook-x86-debug.iso` (`make iso-debug`, con
-  red automática + `sshd` root por clave pública de esta Mac).
+- Única ISO común: `out/notbook-x86.iso` (`make iso`), con `sshd` root sólo
+  por clave pública, `notbook-net` (sshd + Ethernet DHCP) y `localwifi` local
+  opcional como `/etc/notbook/localwifi.tsv` (modo 600).
 
 
 ## Identificación de versión/build en cada ISO
@@ -726,15 +726,14 @@ registra `notbook 0.4 (<build-id>)` en `/var/log/notbook.log`. Así se distingue
 qué ISO está booteada aunque compartan versión semántica.
 
 
-## Ajustes finales de versión/ISO debug
+## Ajustes finales de versión/ISO común
 
-- Versión de producción: `notbook 0.4` + build id UTC.
-- Versión de la ISO debug: `notbook 0.4d` + build id UTC (`NOTBOOK_DEBUG_BUILD`).
-- `localwifi` (2 líneas: SSID, PSK) se incluye sólo en la ISO debug como
-  `/etc/notbook/debug-wifi.tsv` (modo 600) y `notbook-debug-net` lo antepone a
-  `/run/notbook/wifi.tsv` para conectar automáticamente. En modo debug la WiFi
-  nunca se apaga (`/etc/notbook/debug-mode`, `notbook-wifi-off` override,
-  `notbook-wifi off` y `notbook-sync` no apagan la radio).
+- Versión única: `notbook 0.4` + build id UTC.
+- `localwifi` (2 líneas: SSID, PSK) se incluye sólo dentro de la ISO común como
+  `/etc/notbook/localwifi.tsv` (modo 600) y `notbook-data-mount` lo antepone a
+  `/run/notbook/wifi.tsv` al arrancar. No existe `/etc/notbook/debug-mode` ni
+  ISO debug separada; la política de WiFi sigue las reglas de AC/batería/botón
+  descritas en `ARQUITECTURA.md`.
 
 
 ---
