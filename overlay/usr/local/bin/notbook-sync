@@ -81,6 +81,7 @@ add_net() {
 }
 
 wifi_on() {
+  rm -f /run/notbook/wifi_off
   rfkill unblock wifi 2>/dev/null || true
   rfkill unblock all 2>/dev/null || true
   modprobe b43 2>/dev/null || modprobe b43legacy 2>/dev/null || true
@@ -96,6 +97,14 @@ wifi_on() {
   killall wpa_supplicant 2>/dev/null || true
   killall udhcpc 2>/dev/null || true
   sleep 0.3
+  for led in /sys/class/leds/*; do
+    [ -e "$led" ] || continue
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo phy0radio > "$led/trigger" 2>/dev/null || true
+        echo 255 > "$led/brightness" 2>/dev/null || true ;;
+    esac
+  done
 
   {
     echo "ctrl_interface=/run/wpa_supplicant"
@@ -151,7 +160,7 @@ wifi_off() {
     touch "$WANTED" /run/notbook/wifi_keep
     return 0
   fi
-  rm -f "$WANTED" /run/notbook/wifi-current
+  rm -f "$WANTED" /run/notbook/wifi-current /run/notbook/wifi_off
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true

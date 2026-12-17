@@ -22,6 +22,7 @@
 #include <math.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,7 @@
 #define BRIGHTNESS_FILE RUN_DIR "/brightness"
 #define WIFI_FILE RUN_DIR "/wifi.tsv"
 #define WIFI_CURRENT RUN_DIR "/wifi-current"
+#define WIFI_OFF_MARK RUN_DIR "/wifi_off"
 #define FLUSH_BIN "/usr/local/bin/notbook-flush"
 #define SYNC_BIN "/usr/local/bin/notbook-sync"
 #define DISK_BIN "/usr/local/bin/notbook-disk"
@@ -222,6 +224,8 @@ typedef struct {
     int battery_pct;
     int battery_charging;
     int wifi_up;
+    int wifi_hard_blocked;
+    int wifi_searching;
 
     /* Tipografía del lector (v2: tamaño e interlineado ajustables) */
     int font_size;
@@ -299,6 +303,8 @@ static const char *book_src_path(const Book *b);
 #define MAX_INPUT_FDS 16
 static int g_input_fds[MAX_INPUT_FDS];
 static int g_ninput_fds = 0;
+static int g_rfkill_fd = -1;
+static int g_rfkill_changed = 0;
 
 static int evbit_set(const unsigned long *bits, int code) {
     return (bits[code / (8 * sizeof(long))] >> (code % (8 * sizeof(long)))) & 1UL;
@@ -324,21 +330,40 @@ static void open_input_fds(void) {
         }
         g_input_fds[g_ninput_fds++] = fd;
     }
+    /* /dev/rfkill avisa por poll() los cambios de radio (botón físico o
+       software), sin agregar sondeo periódico al equipo en reposo. */
+    g_rfkill_fd = open("/dev/rfkill", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 }
 
 static void input_wait(int timeout_ms) {
-    struct pollfd pfds[MAX_INPUT_FDS];
+    struct pollfd pfds[MAX_INPUT_FDS + 1];
+    int nfds = g_ninput_fds;
     for (int i = 0; i < g_ninput_fds; i++) {
         pfds[i].fd = g_input_fds[i];
         pfds[i].events = POLLIN;
         pfds[i].revents = 0;
     }
-    int r = poll(pfds, (nfds_t)g_ninput_fds, timeout_ms);
+    int rfkill_pos = -1;
+    if (g_rfkill_fd >= 0) {
+        rfkill_pos = nfds;
+        pfds[nfds].fd = g_rfkill_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    int r = poll(pfds, (nfds_t)nfds, timeout_ms);
     if (r > 0) {
         for (int i = 0; i < g_ninput_fds; i++) {
             if (!(pfds[i].revents & POLLIN)) continue;
             char buf[512];
             while (read(g_input_fds[i], buf, sizeof buf) > 0) {}
+        }
+        if (rfkill_pos >= 0 && (pfds[rfkill_pos].revents & POLLIN)) {
+            struct {
+                uint32_t idx;
+                uint8_t type, op, soft, hard;
+            } __attribute__((packed)) ev;
+            while (read(g_rfkill_fd, &ev, sizeof ev) > 0) g_rfkill_changed = 1;
         }
     }
 }
@@ -1060,7 +1085,28 @@ static void battery_read(App *a) {
     a->battery_charging = charging;
 }
 
+static int wifi_hard_blocked_now(void) {
+    glob_t g;
+    if (glob("/sys/class/rfkill/rfkill*", 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            char path[512], type[32] = "";
+            snprintf(path, sizeof path, "%s/type", g.gl_pathv[i]);
+            read_trimmed(path, type, sizeof type);
+            if (strcasecmp(type, "wlan") != 0) continue;
+            snprintf(path, sizeof path, "%s/hard", g.gl_pathv[i]);
+            int hard = read_int_file(path, 0);
+            globfree(&g);
+            return hard != 0;
+        }
+        globfree(&g);
+    }
+    return 0;
+}
+
 static int wifi_is_active(void) {
+    /* Apagado manual "suave": la radio queda habilitada para que el LED
+       pueda mostrarse rojo, pero la app lo trata como WiFi apagado. */
+    if (access(WIFI_OFF_MARK, F_OK) == 0) return 0;
     /* Si hay rfkill wlan, manda su estado (radio bloqueada = apagada aunque
        el módulo b43 siga cargado para controlar el LED). */
     glob_t g;
@@ -1135,6 +1181,7 @@ static void refresh_net_ip(App *a) {
             if (strncmp(ip, "127.", 4) == 0) continue;
             if (strncmp(ifa->ifa_name, "wlan", 4) == 0 ||
                 strncmp(ifa->ifa_name, "wlp", 3) == 0) {
+                if (!(ifa->ifa_flags & IFF_RUNNING)) continue;
                 snprintf(wlan, sizeof wlan, "%s", ip);
                 break;
             }
@@ -1180,6 +1227,7 @@ static void update_power_state(App *a, int force) {
     refresh_net_ip(a);
     int plugged = mains || a->battery_charging;
     int wifi = wifi_is_active();
+    a->wifi_hard_blocked = wifi_hard_blocked_now();
     if (force || plugged != a->ac_state) {
         a->ac_state = plugged;
         /* hdparm puede tardar en un HDD: no bloquear la UI. */
@@ -2089,6 +2137,7 @@ static void show_notice(App *a, const char *title, const char *body) {
 
 static void wifi_scan_and_show(App *a) {
     a->wifi_was_active = wifi_is_active();
+    a->wifi_searching = 1;
     snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
     snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
@@ -2101,6 +2150,7 @@ static void wifi_scan_and_show(App *a) {
     snprintf(cmd, sizeof cmd, "%s scan > %s/wifi-scan.txt 2>/dev/null", WIFI_BIN, RUN_DIR);
     int st = system(cmd);
     (void)st;
+    a->wifi_searching = 0;
     load_saved_wifi(a);
     a->nwifi_scan = 0;
     a->wifi_sel = 0;
@@ -2141,6 +2191,7 @@ static void wifi_modal_close(App *a, int save_and_connect_hint) {
 static void wifi_connect_saved(App *a) {
     char ssid[65];
     snprintf(ssid, sizeof ssid, "%s", a->wifi_pending_ssid);
+    a->wifi_searching = 1;
     snprintf(a->modal_title, sizeof a->modal_title, "Conectando WiFi");
     snprintf(a->modal_body, sizeof a->modal_body, "Probando conexión a «%s»…", ssid);
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
@@ -2152,6 +2203,7 @@ static void wifi_connect_saved(App *a) {
     setenv("NOTBOOK_WIFI_SSID", ssid, 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
     unsetenv("NOTBOOK_WIFI_SSID");
+    a->wifi_searching = 0;
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->modal = MODAL_NONE;
     if (rc == 0) {
@@ -2170,6 +2222,34 @@ static void wifi_connect_saved(App *a) {
         update_power_state(a, 1);
         show_notice(a, "No se pudo conectar",
                     "No se asoció o no obtuvo IP. Revisá la contraseña y el alcance de la red; probá de nuevo con W.");
+    }
+    a->need_redraw = 1;
+}
+
+/* El botón/slide físico encendió la radio: confirmar en la UI que se está
+   prendiendo/buscando y reconectar a las redes guardadas. */
+static void wifi_button_on(App *a) {
+    if (a->suspending) return;
+    if (a->modal != MODAL_NONE) return;
+    a->wifi_searching = 1;
+    snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
+    snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
+    snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
+    a->modal = MODAL_SYNC;
+    a->osd[0] = 0;
+    draw_current(a);
+    SDL_RenderPresent(a->ren);
+    int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
+    a->wifi_searching = 0;
+    a->modal = MODAL_NONE;
+    update_power_state(a, 1);
+    if (rc == 0) {
+        if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
+        else show_osd(a, "WiFi conectado");
+    } else {
+        show_notice(a, "Redes WiFi",
+                    "WiFi encendido, pero no se encontró una red guardada. Usá W para elegir una red.");
     }
     a->need_redraw = 1;
 }
@@ -3369,10 +3449,13 @@ static void draw_sidebar(App *a) {
     fill_round_rect(a->ren, x + 14, 124, w - 28, 1, 0, t->border, 255);
 
     /* WiFi */
-    draw_icon_wifi(a->ren, cx, 150, a->wifi_up, a->wifi_up ? t->accent : t->muted);
-    draw_text(a, a->f_tiny, a->wifi_up ? "WiFi activo" : "WiFi apagado",
-              a->wifi_up ? t->accent : t->muted, cx, 158, 0, 1);
-    if (a->net_ip[0])
+    int wifi_on = a->wifi_up || a->wifi_searching;
+    const char *wifi_txt = a->wifi_searching ? "Buscando redes…" :
+                           (a->wifi_up ? "WiFi activo" : "WiFi apagado");
+    SDL_Color wifi_col = wifi_on ? t->accent : t->muted;
+    draw_icon_wifi(a->ren, cx, 150, wifi_on, wifi_col);
+    draw_text(a, a->f_tiny, wifi_txt, wifi_col, cx, 158, 0, 1);
+    if (a->net_ip[0] && !a->wifi_searching)
         draw_text(a, a->f_tiny, a->net_ip, t->fg, cx, 173, 0, 1);
 
     fill_round_rect(a->ren, x + 14, 194, w - 28, 1, 0, t->border, 255);
@@ -3411,9 +3494,10 @@ static int sidebar_cache_matches(App *a) {
     if (!a->sidebar_tex || !a->sidebar_valid) return 0;
     if (a->sidebar_w != WIN_W || a->sidebar_h != WIN_H) return 0;
     if (a->sb_mode != a->mode || a->sb_theme != a->theme) return 0;
+    int sb_wifi_now = a->wifi_up + (a->wifi_searching ? 2 : 0);
     if (a->sb_present != a->battery_present || a->sb_pct != a->battery_pct ||
         a->sb_charging != a->battery_charging || a->sb_ac != a->ac_state ||
-        a->sb_wifi != a->wifi_up)
+        a->sb_wifi != sb_wifi_now)
         return 0;
     if (strcmp(a->sb_ip, a->net_ip) != 0) return 0;
     return 1;
@@ -3457,7 +3541,7 @@ static void draw_sidebar_cached(App *a) {
         a->sb_pct = a->battery_pct;
         a->sb_charging = a->battery_charging;
         a->sb_ac = a->ac_state;
-        a->sb_wifi = a->wifi_up;
+        a->sb_wifi = a->wifi_up + (a->wifi_searching ? 2 : 0);
         snprintf(a->sb_ip, sizeof a->sb_ip, "%s", a->net_ip);
     }
     SDL_Rect src = { SIDEBAR_X, 12, SIDEBAR_W, 576 };
@@ -4084,6 +4168,19 @@ int main(int argc, char **argv) {
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
         reap_children(&app);
+        if (g_rfkill_changed) {
+            g_rfkill_changed = 0;
+            int was_active = app.wifi_up;
+            int was_hard = app.wifi_hard_blocked;
+            update_power_state(&app, 0);
+            if (was_hard && !app.wifi_hard_blocked) {
+                logmsg("wifi: botón físico encendió la radio");
+                wifi_button_on(&app);
+            } else if (!was_active && app.wifi_up) {
+                logmsg("wifi: radio encendida");
+                wifi_button_on(&app);
+            }
+        }
         /* En el lector no hace falta sondear USB periódicamente; al volver a
            la biblioteca se revisa una vez (menos wakeups en reposo). */
         if (app.mode == MODE_LIBRARY && (Sint32)(now - next_usb_ms) >= 0) {

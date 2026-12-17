@@ -17,7 +17,7 @@ if command -v flock >/dev/null 2>&1; then
   flock -w 20 8 || exit 0
 fi
 [ -e "$WANTED" ] || [ -e /run/notbook/wifi_keep ] && exit 0
-rm -f /run/notbook/wifi-current
+rm -f /run/notbook/wifi-current /run/notbook/wifi_off
 /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
 /usr/local/bin/notbook-smbd stop 2>/dev/null || true
 

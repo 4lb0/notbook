@@ -2,10 +2,11 @@
 # Utilidades WiFi (b43) para el selector W del lector:
 #   notbook-wifi scan    -> prende WiFi, escanea y lista SSIDs por señal
 #   notbook-wifi connect -> conecta con redes guardadas, DHCP y verifica IP
-#   notbook-wifi off     -> bloquea la radio por rfkill y apaga LED
+#   notbook-wifi off     -> apaga WiFi (LED rojo; mantiene b43 activo)
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 IFACE=""
 WANTED=/run/notbook/wifi_wanted
+OFF_MARK=/run/notbook/wifi_off
 LOCK=/run/notbook-wifi.lock
 
 # Serializa con notbook-wifi-off de arranque y notbook-sync: si el apagado
@@ -27,7 +28,34 @@ find_iface() {
   return 1
 }
 
+led_blue() {
+  # Con el core de b43 activo, trigger phy0radio + brightness 255 = azul.
+  for led in /sys/class/leds/*; do
+    [ -e "$led" ] || continue
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo phy0radio > "$led/trigger" 2>/dev/null || true
+        echo 255 > "$led/brightness" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+led_red() {
+  # El LED rojo/ámbar sólo se puede mostrar con la radio encendida y el core
+  # de b43 iniciado; trigger none + brightness 0 lo deja en rojo. Si se hace
+  # rfkill block, b43 apaga el core y el hardware vuelve a azul.
+  for led in /sys/class/leds/*; do
+    [ -e "$led" ] || continue
+    case "${led##*/}" in
+      *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
+        echo none > "$led/trigger" 2>/dev/null || true
+        echo 0 > "$led/brightness" 2>/dev/null || true ;;
+    esac
+  done
+}
+
 wifi_up() {
+  rm -f "$OFF_MARK"
   rfkill unblock wifi 2>/dev/null || true
   rfkill unblock all 2>/dev/null || true
   modprobe b43 2>/dev/null || modprobe b43legacy 2>/dev/null || true
@@ -40,6 +68,7 @@ wifi_up() {
   [ -n "$IFACE" ] || return 1
   ip link set "$IFACE" up 2>/dev/null || true
   sleep 1
+  led_blue
   return 0
 }
 
@@ -47,26 +76,18 @@ wifi_down() {
   rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
-  find_iface || true
+  killall wpa_supplicant 2>/dev/null || true
+  killall udhcpc 2>/dev/null || true
+  # No bloquear rfkill ni bajar wlan0: eso apagaría el core de b43 y el LED
+  # volvería a azul. Se deja la interfaz arriba, sin asociar y sin wpa.
+  wifi_up >/dev/null 2>&1 || true
   if [ -n "$IFACE" ]; then
-    killall wpa_supplicant 2>/dev/null || true
-    killall udhcpc 2>/dev/null || true
     ip addr flush dev "$IFACE" 2>/dev/null || true
-    ip link set "$IFACE" down 2>/dev/null || true
-    sleep 1
+    ip link set "$IFACE" up 2>/dev/null || true
   fi
-  # No descargar b43: en la HP Mini al descargarlo el LED azul vuelve a
-  # prenderse. La radio queda apagada por rfkill y el LED en 0.
-  rfkill block wifi 2>/dev/null || true
-  rfkill block all 2>/dev/null || true
+  touch "$OFF_MARK"
   for i in 1 2 3; do
-    for led in /sys/class/leds/*; do
-      case "${led##*/}" in
-        *wifi*|*wlan*|*phy*|*radio*|*wireless*|*wless*)
-          echo none > "$led/trigger" 2>/dev/null || true
-          echo 0 > "$led/brightness" 2>/dev/null || true ;;
-      esac
-    done
+    led_red
     sleep 0.2
   done
 }
@@ -196,7 +217,7 @@ connect() {
 disconnect() {
   # Desconecta sin bloquear la radio: queda lista para escanear o elegir
   # otra red desde W. No toca /etc/notbook/debug-mode.
-  rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current
+  rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current "$OFF_MARK"
   /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
