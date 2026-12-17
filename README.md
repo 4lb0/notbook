@@ -122,9 +122,7 @@ La tabla completa de atajos, flujos de diálogos, WiFi, rsync y persistencia est
 
 ## Licencia
 
-<!-- TODO: definir licencia y agregar archivo LICENSE en la raíz -->
-<!-- TODO: definir licencia y agregar archivo LICENSE en la raíz -->
-No hay archivo `LICENSE` en el repositorio ni una licencia pública declarada. Hasta que el autor defina una, el proyecto debe considerarse de uso personal/interno sin licencia pública.
+Licencia [MIT](LICENSE): uso, modificación y redistribución permitidos manteniendo el aviso de copyright.
 
 ## Créditos
 

@@ -190,7 +190,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 
 - La contraseña de root de producción está bloqueada (`passwd -l root`). La ISO de producción no incluye SSH; la ISO debug sí agrega SSH por clave pública y WiFi local, por lo que no debe distribuirse como producción.
 - `ttyS0` tiene una shell root de diagnóstico en `inittab`; requiere acceso físico/serie o QEMU. Si se quiere cerrar esa vía en una imagen de producción, debe comentarse esa línea.
-- El proyecto no declara licencia pública (no hay archivo `LICENSE`).
+- El proyecto se distribuye bajo licencia MIT ([LICENSE](LICENSE)).
 - Fuera de alcance por ahora: RSS offline, compartir artículos, notas (removidas) y una suite automática de tests de hardware. El backlog está en [IDEAS.md](IDEAS.md) y las validaciones reales/pendientes en [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Atajos de teclado
