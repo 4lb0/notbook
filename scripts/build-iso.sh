@@ -115,7 +115,7 @@ cp "$LIVE"/src/*.c "$LIVE"/src/*.h /work/build/
 BUILD_ID=$(date -u +%y%m%d-%H%M)
 echo "build id: $BUILD_ID"
 ( cd /work/build
-  cc -O2 -Wall -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
+  cc -O2 -Wall -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c bookmeta.c pdfjpx.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf libopenjp2) -lm
   cc -O2 -Wall -o evmon evmon.c
   cc -O2 -Wall -o seed seed.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf) -lm
 )

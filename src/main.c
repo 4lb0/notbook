@@ -44,6 +44,7 @@
 
 #include "sha256.h"
 #include "bookmeta.h"
+#include "pdfjpx.h"
 
 #define WIN_W 1024
 #define WIN_H 600
@@ -192,12 +193,21 @@ typedef struct {
     unsigned magic;
     int ok;
     int done;
+    int kind;            /* 1 = página, 2 = outline */
     int w, h, stride;
     int page;
+    int zoom;
+    int len;             /* bytes de outline */
 } PdfShmHeader;
 #define PDF_SHM_MAGIC 0x4e425044u
 #define PDF_SHM_DATA_OFF 64
-#define PDF_SHM_TOTAL ((size_t)PDF_SHM_DATA_OFF + (size_t)CONTENT_W * CONTENT_H * 4)
+#define PDF_MAX_ZOOM 200
+#define PDF_MAX_W (CONTENT_W * 2)
+#define PDF_MAX_H (CONTENT_H * 2)
+#define PDF_MAX_PIXELS ((size_t)PDF_MAX_W * (size_t)PDF_MAX_H)
+#define PDF_SHM_OUTLINE_MAX ((size_t)MAX_OUTLINE * 260 + 32)
+#define PDF_SHM_OUTLINE_OFF (PDF_SHM_DATA_OFF + PDF_MAX_PIXELS * 4)
+#define PDF_SHM_TOTAL (PDF_SHM_OUTLINE_OFF + PDF_SHM_OUTLINE_MAX)
 
 typedef struct {
     pid_t pid;           /* proceso auxiliar; <=0 si no hay */
@@ -206,9 +216,11 @@ typedef struct {
     void *shm;
     size_t shm_size;
     char path[1024];     /* PDF del auxiliar actual */
-    int job_active;      /* hay una página pedida sin resultado */
+    int job_active;      /* hay un pedido sin resultado */
+    int job_kind;        /* 1 = página, 2 = outline */
     int job_page;
     int job_zoom;
+    int job_explicit;    /* pedido explícito de navegación/zoom */
     int failed_page;
     char failed_path[1024];
     int child_reaped;    /* reap_children() cosechó al auxiliar */
@@ -248,10 +260,16 @@ typedef struct {
     int page, total;
     SDL_Texture *page_tex;
     int page_tex_w, page_tex_h;
+    int page_tex_zoom; /* zoom al que fue rasterizada page_tex (PDF) */
     /* PDF: zoom de página (porcentaje; 100 = encajar en el área) y scroll
        vertical dentro de la textura ampliada. */
     int pdf_zoom;
     int pdf_scroll_y;
+    /* Pedido PDF asíncrono en curso (navegación explícita o zoom):
+       pending_page == -1 si no hay nada pendiente. Mientras está activo se
+       sigue mostrando la página/raster anterior y la UI responde. */
+    int pending_page;
+    int pending_zoom;
 
     char last_id[65];
     char osd[128];
@@ -303,11 +321,15 @@ typedef struct {
 
     /* Pre-render de páginas vecinas para cambios de página instantáneos */
     SDL_Texture *next_tex;
-    int next_tex_w, next_tex_h, next_page;
+    int next_tex_w, next_tex_h, next_page, next_tex_zoom;
     SDL_Texture *prev_tex;
-    int prev_tex_w, prev_tex_h, prev_page;
+    int prev_tex_w, prev_tex_h, prev_page, prev_tex_zoom;
     SDL_Texture *spare_tex;
     int spare_tex_w, spare_tex_h;
+    /* Caché acotada de texturas de zoom de la página actual (un slot por
+       nivel 100/125/150/200): volver a un zoom ya rasterizado es instantáneo. */
+    SDL_Texture *zoom_tex[4];
+    int zoom_tex_w[4], zoom_tex_h[4], zoom_tex_zoom[4];
     fz_pixmap *page_pix; /* pixmap reutilizable (mismo tamaño que la página) */
     int page_dir;        /* última dirección de avance: +1 adelante, -1 atrás */
     int prefetch_waiting;
@@ -353,6 +375,7 @@ typedef struct {
     int sidebar_disabled;
 
     PdfWorker pdf_worker;
+    PdfJpxCache jpx_cache;
 
     WifiNet saved_wifi[MAX_SAVED_WIFI];
     int nsaved_wifi;
@@ -372,6 +395,10 @@ static void pdf_worker_cancel(App *a, int drop_doc);
 static void pdf_worker_poll(App *a);
 static void pdf_worker_shutdown(App *a);
 static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd, int wake_fd);
+static void update_chapter(App *a);
+static void save_outline_cache(App *a, const char *id);
+static int pdf_async_available(App *a);
+static void recycle_tex(App *a, SDL_Texture *tex, int w, int h);
 static int g_pdf_wake_fd = -1;
 
 /* SDL2 KMSDRM no implementa WaitEventTimeout bloqueante: cae en un polling de
@@ -2488,8 +2515,10 @@ static void generate_cover(App *a, Book *b) {
             fz_matrix m = fz_scale(scale, scale);
             m.e = (float)COVER_W / 2.0f - (rect.x0 + bw / 2.0f) * scale;
             m.f = (float)COVER_H / 2.0f - (rect.y0 + bh / 2.0f) * scale;
-            dev = fz_new_draw_device(ctx, m, pix);
-            fz_run_page(ctx, page, dev, fz_identity, NULL);
+            fz_device *inner = fz_new_draw_device(ctx, fz_identity, pix);
+            dev = inner;
+            dev = pdfjpx_wrap_device(ctx, inner);
+            fz_run_page(ctx, page, dev, m, NULL);
             fz_close_device(ctx, dev);
             fz_drop_device(ctx, dev);
             dev = NULL;
@@ -2679,11 +2708,34 @@ static void clear_page_neighbors(App *a) {
     drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
     a->next_page = -1;
     a->prev_page = -1;
+    a->next_tex_zoom = 100;
+    a->prev_tex_zoom = 100;
+}
+
+static int zoom_slot(int zoom) {
+    switch (zoom) {
+    case 100: return 0;
+    case 125: return 1;
+    case 150: return 2;
+    case 200: return 3;
+    default: return -1;
+    }
+}
+
+static void zoom_cache_clear(App *a) {
+    for (int i = 0; i < 4; i++) {
+        drop_tex(&a->zoom_tex[i], &a->zoom_tex_w[i], &a->zoom_tex_h[i]);
+        a->zoom_tex_zoom[i] = 100;
+    }
 }
 
 static void close_reader_views(App *a) {
     pdf_worker_cancel(a, 1);
     a->outline_pending = 0;
+    a->pending_page = -1;
+    a->pending_zoom = a->pdf_zoom;
+    a->page_tex_zoom = 100;
+    zoom_cache_clear(a);
     drop_tex(&a->page_tex, &a->page_tex_w, &a->page_tex_h);
     clear_page_neighbors(a);
     drop_tex(&a->spare_tex, &a->spare_tex_w, &a->spare_tex_h);
@@ -2830,6 +2882,7 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
         }
         fz_pixmap *pix = a->page_pix;
         fz_clear_pixmap_with_value(ctx, pix, 0xFF);
+        fz_matrix page_ctm = fz_identity;
         if (is_pdf) {
             float bw = rect.x1 - rect.x0, bh = rect.y1 - rect.y0;
             float scale = pdf_page_scale(rect, a->pdf_zoom);
@@ -2837,11 +2890,12 @@ static int render_page_into(App *a, int page, SDL_Texture **tex, int *out_w, int
             fz_matrix m = fz_scale(scale, scale);
             m.e = (float)pw / 2.0f - (rect.x0 + bw / 2.0f) * scale;
             m.f = (float)ph / 2.0f - (rect.y0 + bh / 2.0f) * scale;
-            dev = fz_new_draw_device(ctx, m, pix);
-        } else {
-            dev = fz_new_draw_device(ctx, fz_identity, pix);
+            page_ctm = m;
         }
-        fz_run_page(ctx, fpage, dev, fz_identity, NULL);
+        fz_device *inner = fz_new_draw_device(ctx, fz_identity, pix);
+        dev = inner;
+        if (is_pdf) dev = pdfjpx_wrap_device(ctx, inner);
+        fz_run_page(ctx, fpage, dev, page_ctm, NULL);
         fz_close_device(ctx, dev);
         fz_drop_device(ctx, dev);
         dev = NULL;
@@ -2877,7 +2931,37 @@ static int render_reader_page(App *a) {
     if (render_page_into(a, a->page, &a->page_tex, &a->page_tex_w, &a->page_tex_h,
                          &a->page_tex_w, &a->page_tex_h) != 0)
         return -1;
+    if (a->doc_is_pdf)
+        a->page_tex_zoom = a->pdf_zoom > 0 ? a->pdf_zoom : 100;
     return 0;
+}
+
+static void flatten_outline_doc(fz_context *ctx, fz_document *doc,
+                                fz_outline *o, int depth, OutlineItem *arr,
+                                int *count) {
+    for (; o && *count < MAX_OUTLINE; o = o->next) {
+        if (o->title && o->title[0]) {
+            OutlineItem *it = &arr[(*count)++];
+            snprintf(it->title, sizeof it->title, "%s", o->title);
+            collapse_spaces(it->title);
+            int pg = -1;
+            fz_try(ctx) {
+                if (o->uri && o->uri[0]) {
+                    float x = 0, y = 0;
+                    fz_location loc = fz_resolve_link(ctx, doc, o->uri, &x, &y);
+                    pg = fz_page_number_from_location(ctx, doc, loc);
+                }
+                if (pg < 0 && o->page.chapter >= 0)
+                    pg = fz_page_number_from_location(ctx, doc, o->page);
+            } fz_catch(ctx) {
+                if (pg < 0) pg = 0;
+            }
+            if (pg < 0) pg = 0;
+            it->page = pg;
+            it->depth = depth;
+        }
+        if (o->down) flatten_outline_doc(ctx, doc, o->down, depth + 1, arr, count);
+    }
 }
 
 static void pdf_worker_stop(PdfWorker *w) {
@@ -2906,13 +2990,15 @@ static void pdf_worker_stop(PdfWorker *w) {
     }
     w->path[0] = 0;
     w->job_active = 0;
+    w->job_kind = 0;
     w->job_page = -1;
     w->job_zoom = 100;
+    w->job_explicit = 0;
 }
 
-/* Proceso auxiliar persistente (--pdf-prefetch): recibe "page zoom\\n" por
-   pipe, renderiza esa página PDF y deja el pixmap BGRA en la memoria
-   compartida. No toca SDL ni la UI. */
+/* Proceso auxiliar persistente (--pdf-prefetch): recibe "page zoom\n" o
+   "outline\n" por pipe, renderiza la página o serializa el outline, y deja
+   el resultado en la memoria compartida. No toca SDL ni la UI. */
 static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
                               int wake_fd) {
     void *map = mmap(NULL, PDF_SHM_TOTAL, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -2938,6 +3024,9 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
     fz_register_document_handlers(ctx);
     fz_install_load_system_font_funcs(ctx, load_system_font, NULL,
                                       load_fallback_font);
+    PdfJpxCache jpx_cache;
+    memset(&jpx_cache, 0, sizeof jpx_cache);
+    fz_set_user_context(ctx, &jpx_cache);
     fz_document *doc = NULL;
     fz_try(ctx) {
         doc = fz_open_document(ctx, path);
@@ -2945,6 +3034,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
         doc = NULL;
     }
     if (!doc) {
+        pdfjpx_cache_clear(ctx, &jpx_cache);
         fz_drop_context(ctx);
         munmap(map, PDF_SHM_TOTAL);
         close(cmd_fd);
@@ -2966,8 +3056,52 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
         }
         cmdbuf[cmdlen] = 0;
         cmdlen = 0;
+        if (strncmp(cmdbuf, "outline", 7) == 0) {
+            hdr->kind = 2;
+            hdr->ok = 0;
+            hdr->len = 0;
+            hdr->page = -1;
+            hdr->zoom = 0;
+            __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
+            OutlineItem *items = calloc(MAX_OUTLINE, sizeof(OutlineItem));
+            int nitems = 0;
+            if (items) {
+                fz_outline *outline = NULL;
+                fz_try(ctx) {
+                    outline = fz_load_outline(ctx, doc);
+                } fz_catch(ctx) {
+                    outline = NULL;
+                }
+                if (outline) {
+                    flatten_outline_doc(ctx, doc, outline, 0, items, &nitems);
+                    fz_drop_outline(ctx, outline);
+                }
+                char *obuf = (char *)map + PDF_SHM_OUTLINE_OFF;
+                size_t off = 0;
+                for (int i = 0; i < nitems; i++) {
+                    int wr = snprintf(obuf + off, PDF_SHM_OUTLINE_MAX - off,
+                                      "%d\t%d\t%s\n", items[i].page,
+                                      items[i].depth, items[i].title);
+                    if (wr < 0 || (size_t)wr >= PDF_SHM_OUTLINE_MAX - off) break;
+                    off += (size_t)wr;
+                }
+                if (off < PDF_SHM_OUTLINE_MAX) {
+                    obuf[off] = 0;
+                    hdr->len = (int)off;
+                    hdr->ok = 1;
+                }
+                free(items);
+            }
+            __atomic_store_n(&hdr->done, 1, __ATOMIC_RELEASE);
+            char r = hdr->ok ? '1' : '0';
+            ssize_t wn = write(wake_fd, &r, 1);
+            (void)wn;
+            continue;
+        }
         int page = 0, zoom = 100;
-        if (sscanf(cmdbuf, "%d %d", &page, &zoom) != 2 || page < 0) {
+        if (sscanf(cmdbuf, "%d %d", &page, &zoom) != 2 || page < 0 ||
+            zoom < 25 || zoom > PDF_MAX_ZOOM) {
+            hdr->kind = 0;
             hdr->ok = 0;
             __atomic_store_n(&hdr->done, 1, __ATOMIC_RELEASE);
             char r = '0';
@@ -2982,9 +3116,11 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
         fz_var(pg);
         fz_var(dev);
         fz_var(pix);
+        hdr->kind = 1;
         hdr->ok = 0;
         __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
         hdr->page = page;
+        hdr->zoom = zoom;
         fz_try(ctx) {
             pg = fz_load_page(ctx, doc, page);
             fz_rect rect = fz_bound_page(ctx, pg);
@@ -3004,15 +3140,17 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
             if (bbox.x1 - bbox.x0 != pw) pw = bbox.x1 - bbox.x0;
             if (bbox.y1 - bbox.y0 != ph) ph = bbox.y1 - bbox.y0;
             if (pw <= 0 || ph <= 0 ||
-                (size_t)pw * (size_t)ph * 4 > (size_t)CONTENT_W * CONTENT_H * 4)
+                (size_t)pw * (size_t)ph > PDF_MAX_PIXELS)
                 fz_throw(ctx, FZ_ERROR_GENERIC, "página demasiado grande");
             pix = fz_new_pixmap_with_bbox(ctx, fz_device_bgr(ctx), bbox, NULL, 1);
             fz_clear_pixmap_with_value(ctx, pix, 0xFF);
             fz_matrix m = fz_scale(scale, scale);
             m.e = (float)pw / 2.0f - (rect.x0 + bw / 2.0f) * scale;
             m.f = (float)ph / 2.0f - (rect.y0 + bh / 2.0f) * scale;
-            dev = fz_new_draw_device(ctx, m, pix);
-            fz_run_page(ctx, pg, dev, fz_identity, NULL);
+            fz_device *inner = fz_new_draw_device(ctx, fz_identity, pix);
+            dev = inner;
+            dev = pdfjpx_wrap_device(ctx, inner);
+            fz_run_page(ctx, pg, dev, m, NULL);
             fz_close_device(ctx, dev);
             fz_drop_device(ctx, dev);
             dev = NULL;
@@ -3042,6 +3180,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
         (void)wn;
     }
     if (doc) fz_drop_document(ctx, doc);
+    pdfjpx_cache_clear(ctx, &jpx_cache);
     fz_drop_context(ctx);
     munmap(map, PDF_SHM_TOTAL);
     close(cmd_fd);
@@ -3057,6 +3196,157 @@ static void pdf_worker_cancel(App *a, int drop_doc) {
     w->failed_path[0] = 0;
 }
 
+static SDL_Texture *pdf_shm_to_texture(App *a, PdfShmHeader *hdr, int *out_w, int *out_h) {
+    int pw = hdr->w, ph = hdr->h;
+    SDL_Texture *tex = a->spare_tex;
+    int tw = a->spare_tex_w, th = a->spare_tex_h;
+    if (!tex || tw != pw || th != ph) {
+        if (tex) SDL_DestroyTexture(tex);
+        tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
+                                SDL_TEXTUREACCESS_STREAMING, pw, ph);
+        if (tex) {
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+            tw = pw;
+            th = ph;
+        } else {
+            tw = th = 0;
+        }
+    }
+    unsigned char *samples = (unsigned char *)a->pdf_worker.shm + PDF_SHM_DATA_OFF;
+    if (tex && SDL_UpdateTexture(tex, NULL, samples, hdr->stride) == 0) {
+        a->spare_tex = NULL;
+        a->spare_tex_w = a->spare_tex_h = 0;
+        *out_w = pw;
+        *out_h = ph;
+        return tex;
+    }
+    if (tex) {
+        a->spare_tex = tex;
+        a->spare_tex_w = tw;
+        a->spare_tex_h = th;
+    }
+    return NULL;
+}
+
+static void pdf_commit_pending(App *a, SDL_Texture *new_tex, int nw, int nh,
+                               int target_page, int target_zoom) {
+    int old_page = a->page;
+    int old_tex_zoom = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+    float center = 0.5f;
+    int same_page_zoom = (target_page == old_page);
+    if (same_page_zoom) {
+        int disp_h = a->page_tex_h;
+        if (a->pending_page == old_page && a->pending_zoom != old_tex_zoom)
+            disp_h = (int)floorf((float)a->page_tex_h * (float)a->pending_zoom /
+                                 (float)old_tex_zoom + 0.5f);
+        if (disp_h > CONTENT_H) {
+            int sy = a->pdf_scroll_y;
+            if (sy < 0) sy = 0;
+            if (sy > disp_h - CONTENT_H) sy = disp_h - CONTENT_H;
+            center = ((float)sy + (float)CONTENT_H / 2.0f) / (float)disp_h;
+        }
+    }
+    if (target_page != old_page) {
+        zoom_cache_clear(a);
+        drop_tex(&a->next_tex, &a->next_tex_w, &a->next_tex_h);
+        a->next_page = -1;
+        a->next_tex_zoom = 100;
+        drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
+        a->prev_page = -1;
+        a->prev_tex_zoom = 100;
+        if (target_page == old_page + 1) {
+            if (a->page_tex) {
+                a->prev_tex = a->page_tex;
+                a->prev_tex_w = a->page_tex_w;
+                a->prev_tex_h = a->page_tex_h;
+                a->prev_tex_zoom = old_tex_zoom;
+                a->prev_page = old_page;
+            }
+            a->page_dir = 1;
+        } else if (target_page == old_page - 1) {
+            if (a->page_tex) {
+                a->next_tex = a->page_tex;
+                a->next_tex_w = a->page_tex_w;
+                a->next_tex_h = a->page_tex_h;
+                a->next_tex_zoom = old_tex_zoom;
+                a->next_page = old_page;
+            }
+            a->page_dir = -1;
+        } else {
+            if (a->page_tex) recycle_tex(a, a->page_tex, a->page_tex_w, a->page_tex_h);
+            a->page_dir = target_page > old_page ? 1 : -1;
+        }
+        a->page_tex = new_tex;
+        a->page_tex_w = nw;
+        a->page_tex_h = nh;
+        a->page_tex_zoom = target_zoom;
+        a->page = target_page;
+        a->pdf_zoom = target_zoom;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        save_progress(a);
+    } else {
+        if (a->page_tex) {
+            int os = zoom_slot(old_tex_zoom);
+            if (os >= 0) {
+                drop_tex(&a->zoom_tex[os], &a->zoom_tex_w[os], &a->zoom_tex_h[os]);
+                a->zoom_tex[os] = a->page_tex;
+                a->zoom_tex_w[os] = a->page_tex_w;
+                a->zoom_tex_h[os] = a->page_tex_h;
+                a->zoom_tex_zoom[os] = old_tex_zoom;
+            }
+        }
+        a->page_tex = new_tex;
+        a->page_tex_w = nw;
+        a->page_tex_h = nh;
+        a->page_tex_zoom = target_zoom;
+        a->pdf_zoom = target_zoom;
+        if (target_zoom <= 100) {
+            a->pdf_scroll_y = 0;
+        } else {
+            int maxy = nh > CONTENT_H ? nh - CONTENT_H : 0;
+            int ny = (int)(center * (float)nh - (float)CONTENT_H / 2.0f);
+            if (ny < 0) ny = 0;
+            if (ny > maxy) ny = maxy;
+            a->pdf_scroll_y = ny;
+        }
+        a->prefetch_waiting = 0;
+    }
+    a->pending_page = -1;
+    a->pending_zoom = target_zoom;
+    a->need_redraw = 1;
+}
+
+static void pdf_apply_outline_text(App *a, const char *text, int len) {
+    a->noutline = 0;
+    if (!text || len <= 0) return;
+    char *buf = malloc((size_t)len + 1);
+    if (!buf) return;
+    memcpy(buf, text, (size_t)len);
+    buf[len] = 0;
+    char *p = buf;
+    while (*p && a->noutline < MAX_OUTLINE) {
+        char *e = strchr(p, '\n');
+        if (e) *e = 0;
+        if (*p) {
+            char *t1 = strchr(p, '\t');
+            char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+            if (t1 && t2) {
+                *t1 = 0;
+                *t2 = 0;
+                OutlineItem *it = &a->outline[a->noutline++];
+                it->page = atoi(p);
+                it->depth = atoi(t1 + 1);
+                snprintf(it->title, sizeof it->title, "%s", t2 + 1);
+            }
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    free(buf);
+}
+
 static void pdf_worker_poll(App *a) {
     PdfWorker *w = &a->pdf_worker;
     if (!w->job_active) return;
@@ -3065,7 +3355,7 @@ static void pdf_worker_poll(App *a) {
     if (!done) {
         int gone = 0;
         if (w->child_reaped) {
-            gone = 1; /* dejar child_reaped=1 para que stop no mate/reap */
+            gone = 1;
         } else if (w->pid > 0) {
             int st = 0;
             pid_t r = waitpid(w->pid, &st, WNOHANG);
@@ -3082,77 +3372,110 @@ static void pdf_worker_poll(App *a) {
             gone = 1;
         }
         if (!gone) return;
+        int kind = w->job_kind;
         int rp = w->job_page;
+        int was_explicit = w->job_explicit;
         char rpath[1024];
         snprintf(rpath, sizeof rpath, "%s", w->path);
         pdf_worker_stop(w);
-        w->failed_page = rp;
-        snprintf(w->failed_path, sizeof w->failed_path, "%s", rpath);
+        if (kind == 2) {
+            a->outline_pending = 0;
+            a->need_redraw = 1;
+        } else if (was_explicit && a->pending_page >= 0) {
+            a->pending_page = -1;
+            a->pending_zoom = a->pdf_zoom;
+            a->need_redraw = 1;
+        } else if (rp >= 0) {
+            w->failed_page = rp;
+            snprintf(w->failed_path, sizeof w->failed_path, "%s", rpath);
+        }
         return;
     }
+    int kind = hdr->kind;
     int req_page = w->job_page;
-    int exited_ok = hdr->magic == PDF_SHM_MAGIC && hdr->ok &&
-                    hdr->w > 0 && hdr->h > 0 && hdr->stride == hdr->w * 4 &&
-                    (size_t)hdr->w * (size_t)hdr->h * 4 <=
-                        (size_t)CONTENT_W * CONTENT_H * 4;
-    if (exited_ok) {
-        int want = -1;
-        if (a->mode == MODE_READER && a->doc && a->doc_is_pdf && a->pdf_zoom <= 100) {
-            want = a->page_dir >= 0 ? a->page + 1 : a->page - 1;
-            if (want < 0 || want >= a->total) want = -1;
+    if (kind == 2) {
+        if (hdr->magic == PDF_SHM_MAGIC && hdr->ok && hdr->len >= 0 &&
+            (size_t)hdr->len <= PDF_SHM_OUTLINE_MAX) {
+            pdf_apply_outline_text(a, (const char *)w->shm + PDF_SHM_OUTLINE_OFF, hdr->len);
+            a->outline_pending = 0;
+            if (a->cur_book >= 0 && a->cur_book < a->nbooks)
+                save_outline_cache(a, a->books[a->cur_book].id);
+            update_chapter(a);
+            a->need_redraw = 1;
+        } else {
+            a->outline_pending = 0;
+            a->need_redraw = 1;
         }
-        if (want >= 0 && hdr->page == want && hdr->page == req_page) {
-            int pw = hdr->w, ph = hdr->h;
-            SDL_Texture *tex = a->spare_tex;
-            int tw = a->spare_tex_w, th = a->spare_tex_h;
-            if (!tex || tw != pw || th != ph) {
-                if (tex) SDL_DestroyTexture(tex);
-                tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
-                                        SDL_TEXTUREACCESS_STREAMING, pw, ph);
+    } else if (kind == 1) {
+        int hdr_ok = hdr->magic == PDF_SHM_MAGIC && hdr->ok &&
+                     hdr->w > 0 && hdr->h > 0 && hdr->stride == hdr->w * 4 &&
+                     hdr->page == req_page &&
+                     (size_t)hdr->w * (size_t)hdr->h <= PDF_MAX_PIXELS;
+        if (w->job_explicit) {
+            int apply = hdr_ok && a->mode == MODE_READER && a->doc &&
+                        a->doc_is_pdf && a->pending_page >= 0 &&
+                        hdr->page == a->pending_page && hdr->zoom == a->pending_zoom &&
+                        hdr->page >= 0 && hdr->page < a->total;
+            if (apply) {
+                int nw = 0, nh = 0;
+                SDL_Texture *tex = pdf_shm_to_texture(a, hdr, &nw, &nh);
                 if (tex) {
-                    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
-                    tw = pw;
-                    th = ph;
+                    pdf_commit_pending(a, tex, nw, nh, hdr->page, hdr->zoom);
                 } else {
-                    tw = th = 0;
+                    a->pending_page = -1;
+                    a->pending_zoom = a->pdf_zoom;
+                    a->need_redraw = 1;
+                }
+            } else if (a->pending_page >= 0) {
+                a->pending_page = -1;
+                a->pending_zoom = a->pdf_zoom;
+                a->need_redraw = 1;
+            }
+        } else {
+            int want = -1;
+            if (a->mode == MODE_READER && a->doc && a->doc_is_pdf &&
+                a->pdf_zoom <= 100 && a->pending_page < 0) {
+                want = a->page_dir >= 0 ? a->page + 1 : a->page - 1;
+                if (want < 0 || want >= a->total) want = -1;
+            }
+            if (hdr_ok && want >= 0 && hdr->page == want && hdr->zoom == 100) {
+                int nw = 0, nh = 0;
+                SDL_Texture *tex = pdf_shm_to_texture(a, hdr, &nw, &nh);
+                if (tex) {
+                    if (a->page_dir >= 0) {
+                        drop_tex(&a->next_tex, &a->next_tex_w, &a->next_tex_h);
+                        a->next_tex = tex;
+                        a->next_tex_w = nw;
+                        a->next_tex_h = nh;
+                        a->next_tex_zoom = 100;
+                        a->next_page = hdr->page;
+                    } else {
+                        drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
+                        a->prev_tex = tex;
+                        a->prev_tex_w = nw;
+                        a->prev_tex_h = nh;
+                        a->prev_tex_zoom = 100;
+                        a->prev_page = hdr->page;
+                    }
                 }
             }
-            unsigned char *samples = (unsigned char *)w->shm + PDF_SHM_DATA_OFF;
-            if (tex && SDL_UpdateTexture(tex, NULL, samples, hdr->stride) == 0) {
-                if (a->page_dir >= 0) {
-                    drop_tex(&a->next_tex, &a->next_tex_w, &a->next_tex_h);
-                    a->next_tex = tex;
-                    a->next_tex_w = tw;
-                    a->next_tex_h = th;
-                    a->next_page = hdr->page;
-                } else {
-                    drop_tex(&a->prev_tex, &a->prev_tex_w, &a->prev_tex_h);
-                    a->prev_tex = tex;
-                    a->prev_tex_w = tw;
-                    a->prev_tex_h = th;
-                    a->prev_page = hdr->page;
-                }
-                a->spare_tex = NULL;
-                a->spare_tex_w = a->spare_tex_h = 0;
-            } else if (tex) {
-                a->spare_tex = tex;
-                a->spare_tex_w = tw;
-                a->spare_tex_h = th;
+            if (hdr_ok) {
+                w->failed_page = -1;
+                w->failed_path[0] = 0;
+            } else {
+                w->failed_page = req_page;
+                snprintf(w->failed_path, sizeof w->failed_path, "%s", w->path);
             }
         }
-        w->failed_page = -1;
-        w->failed_path[0] = 0;
-    } else {
-        w->failed_page = req_page;
-        snprintf(w->failed_path, sizeof w->failed_path, "%s", w->path);
     }
-    hdr->done = 0;
+    if (hdr) hdr->done = 0;
     char tmp[32];
     while (read(w->from_child_r, tmp, sizeof tmp) > 0) {}
     w->job_active = 0;
+    w->job_kind = 0;
     w->job_page = -1;
+    w->job_explicit = 0;
     if (w->child_reaped) {
-        /* El auxiliar murió después de entregar el resultado: se descarta. */
         pdf_worker_stop(w);
     }
 }
@@ -3221,31 +3544,29 @@ static int pdf_worker_spawn(App *a, const char *src) {
     w->shm_size = PDF_SHM_TOTAL;
     snprintf(w->path, sizeof w->path, "%s", src);
     w->job_active = 0;
+    w->job_kind = 0;
     w->job_page = -1;
     w->job_zoom = 100;
+    w->job_explicit = 0;
     w->child_reaped = 0;
     g_pdf_wake_fd = w->from_child_r;
     return 0;
 }
 
-static void pdf_worker_request(App *a, int page, int zoom) {
-    if (!a->doc || !a->doc_is_pdf || a->cur_book < 0 || a->cur_book >= a->nbooks) return;
-    static int sigpipe_ignored = 0;
-    if (!sigpipe_ignored) {
+static void pdf_worker_ignore_sigpipe(void) {
+    static int ignored = 0;
+    if (!ignored) {
         signal(SIGPIPE, SIG_IGN);
-        sigpipe_ignored = 1;
+        ignored = 1;
     }
+}
+
+/* Verifica que el auxiliar ocioso siga vivo, lo lanza si hace falta y
+   devuelve 0 si está listo para recibir un comando. */
+static int pdf_worker_ensure(App *a, const char *src) {
     PdfWorker *w = &a->pdf_worker;
-    const char *src = book_src_path(&a->books[a->cur_book]);
-    if (w->job_active && w->job_page == page && w->job_zoom == zoom &&
-        strcmp(w->path, src) == 0)
-        return;
-    if (w->failed_page == page && strcmp(w->failed_path, src) == 0)
-        return;
-    if (w->job_active || (w->pid > 0 && strcmp(w->path, src) != 0))
-        pdf_worker_stop(w);
+    pdf_worker_ignore_sigpipe();
     if (w->pid > 0 && !w->job_active) {
-        /* Verificar que el auxiliar ocioso siga vivo antes de reutilizarlo. */
         if (w->child_reaped) {
             pdf_worker_stop(w);
         } else {
@@ -3260,30 +3581,93 @@ static void pdf_worker_request(App *a, int page, int zoom) {
             }
         }
     }
+    if (w->pid > 0 && strcmp(w->path, src) != 0) pdf_worker_stop(w);
     if (w->pid <= 0) {
-        if (pdf_worker_spawn(a, src) != 0) {
+        if (pdf_worker_spawn(a, src) != 0) return -1;
+    }
+    return 0;
+}
+
+static int pdf_worker_request_page(App *a, int page, int zoom, int explicit) {
+    if (!a->doc || !a->doc_is_pdf || a->cur_book < 0 || a->cur_book >= a->nbooks) return -1;
+    PdfWorker *w = &a->pdf_worker;
+    const char *src = book_src_path(&a->books[a->cur_book]);
+    if (w->job_active) {
+        if (w->job_kind == 1 && w->job_page == page && w->job_zoom == zoom &&
+            strcmp(w->path, src) == 0) {
+            if (explicit) w->job_explicit = 1;
+            return 0;
+        }
+        if (!explicit) return -1;
+        pdf_worker_stop(w);
+    }
+    if (!explicit && w->failed_page == page &&
+        strcmp(w->failed_path, src) == 0)
+        return -1;
+    if (pdf_worker_ensure(a, src) != 0) {
+        if (!explicit) {
             w->failed_page = page;
             snprintf(w->failed_path, sizeof w->failed_path, "%s", src);
-            return;
         }
+        return -1;
     }
     PdfShmHeader *hdr = (PdfShmHeader *)w->shm;
+    hdr->kind = 1;
     hdr->ok = 0;
     hdr->page = page;
+    hdr->zoom = zoom;
+    hdr->w = hdr->h = hdr->stride = 0;
     __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
     char buf[64];
     int len = snprintf(buf, sizeof buf, "%d %d\n", page, zoom);
     ssize_t n = write(w->to_child_w, buf, (size_t)len);
     if (n != len) {
-        int rp = page;
         pdf_worker_stop(w);
-        w->failed_page = rp;
-        snprintf(w->failed_path, sizeof w->failed_path, "%s", src);
-        return;
+        if (!explicit) {
+            w->failed_page = page;
+            snprintf(w->failed_path, sizeof w->failed_path, "%s", src);
+        }
+        return -1;
     }
     w->job_active = 1;
+    w->job_kind = 1;
     w->job_page = page;
     w->job_zoom = zoom;
+    w->job_explicit = explicit ? 1 : 0;
+    return 0;
+}
+
+/* Devuelve 0 si el pedido quedó enviado o ya está en curso; 1 si el auxiliar
+   está ocupado con otra cosa (reintentar luego); -1 si falló. */
+static int pdf_worker_request_outline(App *a) {
+    if (!a->doc || !a->doc_is_pdf || a->cur_book < 0 || a->cur_book >= a->nbooks) return -1;
+    PdfWorker *w = &a->pdf_worker;
+    const char *src = book_src_path(&a->books[a->cur_book]);
+    if (w->job_active) {
+        if (w->job_kind == 2 && strcmp(w->path, src) == 0) return 0;
+        return 1;
+    }
+    if (pdf_worker_ensure(a, src) != 0) return -1;
+    PdfShmHeader *hdr = (PdfShmHeader *)w->shm;
+    hdr->kind = 2;
+    hdr->ok = 0;
+    hdr->len = 0;
+    hdr->page = -1;
+    hdr->zoom = 0;
+    __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, "outline\n");
+    ssize_t n = write(w->to_child_w, buf, (size_t)len);
+    if (n != len) {
+        pdf_worker_stop(w);
+        return -1;
+    }
+    w->job_active = 1;
+    w->job_kind = 2;
+    w->job_page = -1;
+    w->job_zoom = 0;
+    w->job_explicit = 0;
+    return 0;
 }
 
 static void pdf_worker_shutdown(App *a) {
@@ -3307,6 +3691,7 @@ static void prefetch_neighbor(App *a) {
             a->next_tex_w = a->spare_tex_w;
             a->next_tex_h = a->spare_tex_h;
             a->next_page = p;
+            a->next_tex_zoom = a->pdf_zoom > 0 ? a->pdf_zoom : 100;
             a->spare_tex = NULL;
             a->spare_tex_w = a->spare_tex_h = 0;
         }
@@ -3322,6 +3707,7 @@ static void prefetch_neighbor(App *a) {
             a->prev_tex_w = a->spare_tex_w;
             a->prev_tex_h = a->spare_tex_h;
             a->prev_page = p;
+            a->prev_tex_zoom = a->pdf_zoom > 0 ? a->pdf_zoom : 100;
             a->spare_tex = NULL;
             a->spare_tex_w = a->spare_tex_h = 0;
         }
@@ -3636,6 +4022,11 @@ static void open_book(App *a, int book_index) {
     a->page = page;
     a->pdf_zoom = 100;
     a->pdf_scroll_y = 0;
+    a->pending_page = -1;
+    a->pending_zoom = 100;
+    a->page_tex_zoom = 100;
+    a->next_tex_zoom = 100;
+    a->prev_tex_zoom = 100;
     a->mode = MODE_READER;
     a->page_dir = 1;
     a->prefetch_waiting = 0;
@@ -3660,8 +4051,16 @@ static void open_book(App *a, int book_index) {
         a->outline_pending = 0;
     }
     update_chapter(a);
-    render_reader_page(a);
-    save_progress(a);
+    if (b->is_pdf && pdf_async_available(a) &&
+        pdf_worker_request_page(a, page, 100, 1) == 0) {
+        a->pending_page = page;
+        a->pending_zoom = 100;
+        a->page_tex_zoom = 100;
+    } else {
+        a->pending_page = -1;
+        render_reader_page(a);
+        save_progress(a);
+    }
     if (!from_cache) {
         snprintf(a->warm_path, sizeof a->warm_path, "%s", book_src_path(b));
         a->warm_pending = 1;
@@ -3693,12 +4092,68 @@ static void open_book_feedback(App *a, int book_index, const char *title) {
     clear_busy(a);
 }
 
+static int pdf_async_available(App *a) {
+    return a && a->doc && a->doc_is_pdf && !a->snapshot && g_ninput_fds > 0;
+}
+
+static int pdf_display_zoom(App *a) {
+    if (a->pending_page == a->page && a->pending_zoom > 0)
+        return a->pending_zoom;
+    return a->pdf_zoom > 0 ? a->pdf_zoom : 100;
+}
+
+static int pdf_display_h(App *a) {
+    if (a->page_tex_h <= 0) return 0;
+    int tex_zoom = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+    int dz = pdf_display_zoom(a);
+    if (dz == tex_zoom) return a->page_tex_h;
+    return (int)floorf((float)a->page_tex_h * (float)dz / (float)tex_zoom + 0.5f);
+}
+
+static int pdf_try_async_render(App *a, int page, int zoom) {
+    if (!pdf_async_available(a)) return 0;
+    if (page < 0 || page >= a->total) return 0;
+    if (pdf_worker_request_page(a, page, zoom, 1) != 0) return 0;
+    a->pending_page = page;
+    a->pending_zoom = zoom;
+    a->prefetch_waiting = 0;
+    a->need_redraw = 1;
+    return 1;
+}
+
 static void reader_goto(App *a, int page) {
     if (!a->doc || a->total <= 0) return;
     if (page < 0) page = 0;
     if (page >= a->total) page = a->total - 1;
-    if (page == a->page) return;
-    if (a->doc_is_pdf) pdf_worker_cancel(a, 0);
+    if (!a->doc_is_pdf) {
+        if (page == a->page) return;
+        a->page = page;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        render_reader_page(a);
+        save_progress(a);
+        a->need_redraw = 1;
+        return;
+    }
+    if (page == a->page) {
+        if (a->pending_page >= 0) {
+            pdf_worker_cancel(a, 0);
+            a->pending_page = -1;
+            a->pending_zoom = a->pdf_zoom;
+            a->pdf_scroll_y = 0;
+            a->need_redraw = 1;
+        }
+        return;
+    }
+    if (a->pending_page >= 0 && a->pending_page == page &&
+        a->pending_zoom == a->pdf_zoom)
+        return;
+    if (pdf_try_async_render(a, page, a->pdf_zoom)) return;
+    pdf_worker_cancel(a, 0);
+    zoom_cache_clear(a);
+    a->pending_page = -1;
+    a->pending_zoom = a->pdf_zoom;
     a->page = page;
     a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
@@ -3709,31 +4164,7 @@ static void reader_goto(App *a, int page) {
 }
 
 static void flatten_outline(App *a, fz_outline *o, int depth) {
-    for (; o && a->noutline < MAX_OUTLINE; o = o->next) {
-        if (o->title && o->title[0]) {
-            OutlineItem *it = &a->outline[a->noutline++];
-            snprintf(it->title, sizeof it->title, "%s", o->title);
-            collapse_spaces(it->title);
-            int pg = -1;
-            fz_try(a->mctx) {
-                /* En EPUB el campo page del outline viene sin resolver (-1,-1):
-                   hay que resolver el uri/anchor con fz_resolve_link. */
-                if (o->uri && o->uri[0]) {
-                    float x = 0, y = 0;
-                    fz_location loc = fz_resolve_link(a->mctx, a->doc, o->uri, &x, &y);
-                    pg = fz_page_number_from_location(a->mctx, a->doc, loc);
-                }
-                if (pg < 0 && o->page.chapter >= 0)
-                    pg = fz_page_number_from_location(a->mctx, a->doc, o->page);
-            } fz_catch(a->mctx) {
-                if (pg < 0) pg = 0;
-            }
-            if (pg < 0) pg = 0;
-            it->page = pg;
-            it->depth = depth;
-        }
-        if (o->down) flatten_outline(a, o->down, depth + 1);
-    }
+    flatten_outline_doc(a->mctx, a->doc, o, depth, a->outline, &a->noutline);
 }
 
 static int load_outline_cache(App *a, const char *id) {
@@ -3841,7 +4272,11 @@ static void update_chapter(App *a) {
 
 static void open_chapter_list(App *a) {
     if (!a->doc || a->mode != MODE_READER) return;
-    if (a->outline_pending) a->outline_pending = 0;
+    if (a->outline_pending) {
+        a->outline_pending = 0;
+        if (a->pdf_worker.job_active && a->pdf_worker.job_kind == 2)
+            pdf_worker_cancel(a, 0);
+    }
     if (a->noutline == 0) {
         load_outline(a);
         update_chapter(a);
@@ -3997,18 +4432,117 @@ static void pdf_cycle_zoom(App *a) {
     }
     static const int steps[] = { 100, 125, 150, 200 };
     int n = (int)(sizeof(steps) / sizeof(steps[0]));
+    if (a->pending_page >= 0 && a->pending_page != a->page) {
+        /* Había una navegación pendiente: cancelarla y aplicar zoom sobre la
+           página que se está viendo. */
+        pdf_worker_cancel(a, 0);
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+    }
+    int base_zoom = pdf_display_zoom(a);
     int cur = 0;
     for (int i = 0; i < n; i++)
-        if (steps[i] == a->pdf_zoom) { cur = i; break; }
+        if (steps[i] == base_zoom) { cur = i; break; }
     int next = steps[(cur + 1) % n];
-    pdf_worker_cancel(a, 0);
-    int old_h = a->page_tex_h;
-    int old_y = a->pdf_scroll_y;
-    if (old_y < 0) old_y = 0;
-    if (old_h > CONTENT_H && old_y > old_h - CONTENT_H) old_y = old_h - CONTENT_H;
+    int tex_zoom = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+    int disp_h = pdf_display_h(a);
+    int scroll = a->pdf_scroll_y;
+    if (disp_h > CONTENT_H) {
+        if (scroll < 0) scroll = 0;
+        if (scroll > disp_h - CONTENT_H) scroll = disp_h - CONTENT_H;
+    }
     float center = 0.5f;
-    if (old_h > CONTENT_H)
-        center = ((float)old_y + (float)CONTENT_H / 2.0f) / (float)old_h;
+    if (disp_h > CONTENT_H)
+        center = ((float)scroll + (float)CONTENT_H / 2.0f) / (float)disp_h;
+    /* Si el zoom destino coincide con el raster ya visible (p. ej. se volvió
+       al nivel anterior dentro del ciclo), no hace falta re-renderizar. */
+    if (next == a->pdf_zoom && a->pending_page == a->page) {
+        pdf_worker_cancel(a, 0);
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+        int h = a->page_tex_h;
+        if (h > CONTENT_H) {
+            int maxy = h - CONTENT_H;
+            int ny = (int)(center * (float)h - (float)CONTENT_H / 2.0f);
+            if (ny < 0) ny = 0;
+            if (ny > maxy) ny = maxy;
+            a->pdf_scroll_y = ny;
+        } else {
+            a->pdf_scroll_y = 0;
+        }
+        show_osd(a, "Zoom %d%%", next);
+        a->need_redraw = 1;
+        return;
+    }
+    int ns = zoom_slot(next);
+    if (ns >= 0 && a->zoom_tex[ns] && a->zoom_tex_zoom[ns] == next) {
+        if (a->pending_page >= 0) {
+            pdf_worker_cancel(a, 0);
+            a->pending_page = -1;
+            a->pending_zoom = a->pdf_zoom;
+        }
+        SDL_Texture *old_tex = a->page_tex;
+        int old_w = a->page_tex_w, old_h = a->page_tex_h;
+        int old_z = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+        a->page_tex = a->zoom_tex[ns];
+        a->page_tex_w = a->zoom_tex_w[ns];
+        a->page_tex_h = a->zoom_tex_h[ns];
+        a->page_tex_zoom = next;
+        a->zoom_tex[ns] = NULL;
+        a->zoom_tex_w[ns] = a->zoom_tex_h[ns] = 0;
+        a->zoom_tex_zoom[ns] = 100;
+        int os = zoom_slot(old_z);
+        if (old_tex && os >= 0) {
+            drop_tex(&a->zoom_tex[os], &a->zoom_tex_w[os], &a->zoom_tex_h[os]);
+            a->zoom_tex[os] = old_tex;
+            a->zoom_tex_w[os] = old_w;
+            a->zoom_tex_h[os] = old_h;
+            a->zoom_tex_zoom[os] = old_z;
+        } else if (old_tex) {
+            recycle_tex(a, old_tex, old_w, old_h);
+        }
+        a->pdf_zoom = next;
+        a->pending_page = -1;
+        a->pending_zoom = next;
+        if (next <= 100) {
+            a->pdf_scroll_y = 0;
+        } else {
+            int h = a->page_tex_h;
+            int maxy = h > CONTENT_H ? h - CONTENT_H : 0;
+            int ny = (int)(center * (float)h - (float)CONTENT_H / 2.0f);
+            if (ny < 0) ny = 0;
+            if (ny > maxy) ny = maxy;
+            a->pdf_scroll_y = ny;
+        }
+        a->prefetch_waiting = 0;
+        show_osd(a, "Zoom %d%%", next);
+        a->need_redraw = 1;
+        return;
+    }
+    if (pdf_async_available(a) &&
+        pdf_worker_request_page(a, a->page, next, 1) == 0) {
+        a->pending_page = a->page;
+        a->pending_zoom = next;
+        int vh = a->page_tex_h;
+        if (tex_zoom > 0 && next != tex_zoom)
+            vh = (int)floorf((float)a->page_tex_h * (float)next / (float)tex_zoom + 0.5f);
+        if (next <= 100) {
+            a->pdf_scroll_y = 0;
+        } else {
+            int maxy = vh > CONTENT_H ? vh - CONTENT_H : 0;
+            int ny = (int)(center * (float)vh - (float)CONTENT_H / 2.0f);
+            if (ny < 0) ny = 0;
+            if (ny > maxy) ny = maxy;
+            a->pdf_scroll_y = ny;
+        }
+        a->prefetch_waiting = 0;
+        show_osd(a, "Zoom %d%%", next);
+        a->need_redraw = 1;
+        return;
+    }
+    pdf_worker_cancel(a, 0);
+    a->pending_page = -1;
+    a->pending_zoom = next;
     a->pdf_zoom = next;
     a->prefetch_waiting = 0;
     render_reader_page(a);
@@ -4027,8 +4561,9 @@ static void pdf_cycle_zoom(App *a) {
 
 /* Scroll vertical del PDF ampliado. Devuelve 1 si consumió la tecla. */
 static int pdf_scroll_vertical(App *a, int dy) {
-    if (!a->doc_is_pdf || a->pdf_zoom <= 100) return 0;
-    int maxy = a->page_tex_h > CONTENT_H ? a->page_tex_h - CONTENT_H : 0;
+    if (!a->doc_is_pdf || pdf_display_zoom(a) <= 100) return 0;
+    int dh = pdf_display_h(a);
+    int maxy = dh > CONTENT_H ? dh - CONTENT_H : 0;
     int ny = a->pdf_scroll_y + dy;
     if (ny < 0) ny = 0;
     if (ny > maxy) ny = maxy;
@@ -4040,57 +4575,179 @@ static int pdf_scroll_vertical(App *a, int dy) {
 }
 
 static void reader_next(App *a) {
-    if (!a->doc || a->page >= a->total - 1) return;
-    if (a->doc_is_pdf) pdf_worker_cancel(a, 0);
-    if (a->next_tex && a->next_page == a->page + 1) {
+    if (!a->doc || a->total <= 0) return;
+    if (!a->doc_is_pdf) {
+        if (a->page >= a->total - 1) return;
+        if (a->next_tex && a->next_page == a->page + 1) {
+            recycle_tex(a, a->prev_tex, a->prev_tex_w, a->prev_tex_h);
+            a->prev_tex = a->page_tex;
+            a->prev_tex_w = a->page_tex_w;
+            a->prev_tex_h = a->page_tex_h;
+            a->prev_page = a->page;
+            a->page_tex = a->next_tex;
+            a->page_tex_w = a->next_tex_w;
+            a->page_tex_h = a->next_tex_h;
+            a->next_tex = NULL;
+            a->next_tex_w = a->next_tex_h = 0;
+            a->next_page = -1;
+            a->page++;
+        } else {
+            a->page++;
+            render_reader_page(a);
+        }
+        a->page_dir = 1;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        save_progress(a);
+        a->need_redraw = 1;
+        return;
+    }
+    int base = a->pending_page >= 0 ? a->pending_page : a->page;
+    int target = base + 1;
+    if (target >= a->total) return;
+    int target_zoom = a->pending_page >= 0 ? a->pending_zoom : a->pdf_zoom;
+    if (target_zoom <= 0) target_zoom = 100;
+    if (target == a->page) {
+        pdf_worker_cancel(a, 0);
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        a->page_dir = 1;
+        a->need_redraw = 1;
+        return;
+    }
+    if (a->pending_page < 0 && a->next_tex && a->next_page == target &&
+        a->next_tex_zoom == a->pdf_zoom) {
+        pdf_worker_cancel(a, 0);
+        zoom_cache_clear(a);
         recycle_tex(a, a->prev_tex, a->prev_tex_w, a->prev_tex_h);
         a->prev_tex = a->page_tex;
         a->prev_tex_w = a->page_tex_w;
         a->prev_tex_h = a->page_tex_h;
+        a->prev_tex_zoom = a->page_tex_zoom;
         a->prev_page = a->page;
         a->page_tex = a->next_tex;
         a->page_tex_w = a->next_tex_w;
         a->page_tex_h = a->next_tex_h;
+        a->page_tex_zoom = a->next_tex_zoom;
         a->next_tex = NULL;
         a->next_tex_w = a->next_tex_h = 0;
         a->next_page = -1;
-        a->page++;
-    } else {
-        a->page++;
-        render_reader_page(a);
+        a->next_tex_zoom = 100;
+        a->page = target;
+        a->page_dir = 1;
+        a->pdf_scroll_y = 0;
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        save_progress(a);
+        a->need_redraw = 1;
+        return;
     }
+    if (pdf_try_async_render(a, target, target_zoom)) return;
+    pdf_worker_cancel(a, 0);
+    zoom_cache_clear(a);
+    a->pending_page = -1;
+    a->pending_zoom = target_zoom;
+    a->pdf_zoom = target_zoom;
+    a->page = target;
     a->page_dir = 1;
     a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
     update_chapter(a);
+    render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
 }
 
 static void reader_prev(App *a) {
-    if (!a->doc || a->page <= 0) return;
-    if (a->doc_is_pdf) pdf_worker_cancel(a, 0);
-    if (a->prev_tex && a->prev_page == a->page - 1) {
+    if (!a->doc || a->total <= 0) return;
+    if (!a->doc_is_pdf) {
+        if (a->page <= 0) return;
+        if (a->prev_tex && a->prev_page == a->page - 1) {
+            recycle_tex(a, a->next_tex, a->next_tex_w, a->next_tex_h);
+            a->next_tex = a->page_tex;
+            a->next_tex_w = a->page_tex_w;
+            a->next_tex_h = a->page_tex_h;
+            a->next_page = a->page;
+            a->page_tex = a->prev_tex;
+            a->page_tex_w = a->prev_tex_w;
+            a->page_tex_h = a->prev_tex_h;
+            a->prev_tex = NULL;
+            a->prev_tex_w = a->prev_tex_h = 0;
+            a->prev_page = -1;
+            a->page--;
+        } else {
+            a->page--;
+            render_reader_page(a);
+        }
+        a->page_dir = -1;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        save_progress(a);
+        a->need_redraw = 1;
+        return;
+    }
+    int base = a->pending_page >= 0 ? a->pending_page : a->page;
+    int target = base - 1;
+    if (target < 0) return;
+    int target_zoom = a->pending_page >= 0 ? a->pending_zoom : a->pdf_zoom;
+    if (target_zoom <= 0) target_zoom = 100;
+    if (target == a->page) {
+        pdf_worker_cancel(a, 0);
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+        a->pdf_scroll_y = 0;
+        a->prefetch_waiting = 0;
+        a->page_dir = -1;
+        a->need_redraw = 1;
+        return;
+    }
+    if (a->pending_page < 0 && a->prev_tex && a->prev_page == target &&
+        a->prev_tex_zoom == a->pdf_zoom) {
+        pdf_worker_cancel(a, 0);
+        zoom_cache_clear(a);
         recycle_tex(a, a->next_tex, a->next_tex_w, a->next_tex_h);
         a->next_tex = a->page_tex;
         a->next_tex_w = a->page_tex_w;
         a->next_tex_h = a->page_tex_h;
+        a->next_tex_zoom = a->page_tex_zoom;
         a->next_page = a->page;
         a->page_tex = a->prev_tex;
         a->page_tex_w = a->prev_tex_w;
         a->page_tex_h = a->prev_tex_h;
+        a->page_tex_zoom = a->prev_tex_zoom;
         a->prev_tex = NULL;
         a->prev_tex_w = a->prev_tex_h = 0;
         a->prev_page = -1;
-        a->page--;
-    } else {
-        a->page--;
-        render_reader_page(a);
+        a->prev_tex_zoom = 100;
+        a->page = target;
+        a->page_dir = -1;
+        a->pdf_scroll_y = 0;
+        a->pending_page = -1;
+        a->pending_zoom = a->pdf_zoom;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        save_progress(a);
+        a->need_redraw = 1;
+        return;
     }
+    if (pdf_try_async_render(a, target, target_zoom)) return;
+    pdf_worker_cancel(a, 0);
+    zoom_cache_clear(a);
+    a->pending_page = -1;
+    a->pending_zoom = target_zoom;
+    a->pdf_zoom = target_zoom;
+    a->page = target;
     a->page_dir = -1;
     a->pdf_scroll_y = 0;
     a->prefetch_waiting = 0;
     update_chapter(a);
+    render_reader_page(a);
     save_progress(a);
     a->need_redraw = 1;
 }
@@ -4235,6 +4892,8 @@ static void suspend_now(App *a, const char *reason) {
     a->suspending = 1;
     if (a->mode == MODE_READER && a->doc) save_progress(a);
     pdf_worker_cancel(a, 1);
+    a->pending_page = -1;
+    a->pending_zoom = a->pdf_zoom;
     if (strcmp(reason, "Suspensión manual") == 0) {
         snprintf(a->modal_title, sizeof a->modal_title, "Suspender");
         snprintf(a->modal_body, sizeof a->modal_body,
@@ -4608,31 +5267,68 @@ static void draw_reader(App *a) {
     SDL_RenderClear(a->ren);
     if (a->page_tex) {
         if (a->doc_is_pdf) {
-            /* El pixmap del PDF viene encajado (o ampliado por zoom): se
-               muestra recortado a la ventana de lectura. Si entra en un eje
-               se centra; si no, se desplaza/recorta en ese eje. */
-            int w = a->page_tex_w, h = a->page_tex_h;
+            int tw = a->page_tex_w, th = a->page_tex_h;
+            int tex_zoom = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+            int disp_zoom = pdf_display_zoom(a);
+            int vw = tw, vh = th;
+            float sc = 1.0f;
+            if (disp_zoom != tex_zoom && a->pending_page == a->page) {
+                sc = (float)disp_zoom / (float)tex_zoom;
+                vw = (int)floorf((float)tw * sc + 0.5f);
+                vh = (int)floorf((float)th * sc + 0.5f);
+            }
             int sy = a->pdf_scroll_y;
-            int maxy = h > CONTENT_H ? h - CONTENT_H : 0;
+            int maxy = vh > CONTENT_H ? vh - CONTENT_H : 0;
             if (sy < 0) sy = 0;
             if (sy > maxy) sy = maxy;
-            SDL_Rect src = {0, 0, w, h};
-            SDL_Rect dst = {PAGE_X, PAGE_Y, w, h};
-            if (w > CONTENT_W) {
-                src.x = (w - CONTENT_W) / 2;
-                src.w = CONTENT_W;
-                dst.x = PAGE_X;
-                dst.w = CONTENT_W;
+            SDL_Rect src = {0, 0, tw, th};
+            SDL_Rect dst = {PAGE_X, PAGE_Y, vw, vh};
+            if (sc == 1.0f) {
+                if (vw > CONTENT_W) {
+                    src.x = (vw - CONTENT_W) / 2;
+                    src.w = CONTENT_W;
+                    dst.x = PAGE_X;
+                    dst.w = CONTENT_W;
+                } else {
+                    dst.x = PAGE_X + (CONTENT_W - vw) / 2;
+                }
+                if (vh > CONTENT_H) {
+                    src.y = sy;
+                    src.h = CONTENT_H;
+                    dst.y = PAGE_Y;
+                    dst.h = CONTENT_H;
+                } else {
+                    dst.y = PAGE_Y + (CONTENT_H - vh) / 2;
+                }
             } else {
-                dst.x = PAGE_X + (CONTENT_W - w) / 2;
-            }
-            if (h > CONTENT_H) {
-                src.y = sy;
-                src.h = CONTENT_H;
-                dst.y = PAGE_Y;
-                dst.h = CONTENT_H;
-            } else {
-                dst.y = PAGE_Y + (CONTENT_H - h) / 2;
+                if (vw > CONTENT_W) {
+                    float sx = ((float)(vw - CONTENT_W) / 2.0f) / sc;
+                    float sw = (float)CONTENT_W / sc;
+                    src.x = (int)floorf(sx + 0.5f);
+                    src.w = (int)floorf(sw + 0.5f);
+                    if (src.x < 0) src.x = 0;
+                    if (src.x + src.w > tw) src.w = tw - src.x;
+                    if (src.w < 1) src.w = 1;
+                    dst.x = PAGE_X;
+                    dst.w = CONTENT_W;
+                } else {
+                    dst.x = PAGE_X + (CONTENT_W - vw) / 2;
+                    dst.w = vw;
+                }
+                if (vh > CONTENT_H) {
+                    float syf = (float)sy / sc;
+                    float shf = (float)CONTENT_H / sc;
+                    src.y = (int)floorf(syf + 0.5f);
+                    src.h = (int)floorf(shf + 0.5f);
+                    if (src.y < 0) src.y = 0;
+                    if (src.y + src.h > th) src.h = th - src.y;
+                    if (src.h < 1) src.h = 1;
+                    dst.y = PAGE_Y;
+                    dst.h = CONTENT_H;
+                } else {
+                    dst.y = PAGE_Y + (CONTENT_H - vh) / 2;
+                    dst.h = vh;
+                }
             }
             SDL_RenderCopy(a->ren, a->page_tex, &src, &dst);
         } else {
@@ -4641,6 +5337,17 @@ static void draw_reader(App *a) {
         }
     } else {
         draw_text(a, a->f_ui, "Cargando página…", t->muted, WIN_W / 2, 280, 0, 1);
+    }
+    if (a->doc_is_pdf && a->pending_page >= 0 && a->pending_page != a->page &&
+        a->modal == MODAL_NONE) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "Cargando página %d…", a->pending_page + 1);
+        int bw = 280, bh = 44;
+        int bx = PAGE_X + (CONTENT_W - bw) / 2;
+        int by = PAGE_Y + (CONTENT_H - bh) / 2;
+        fill_round_rect(a->ren, bx, by, bw, bh, 12, t->panel, 245);
+        draw_outline_round(a->ren, bx, by, bw, bh, 12, t->border, 255);
+        draw_text(a, a->f_ui, msg, t->fg, PAGE_X + CONTENT_W / 2, by + 13, 0, 1);
     }
     char nums[64];
     snprintf(nums, sizeof nums, "%d / %d", a->page + 1, a->total);
@@ -5374,7 +6081,7 @@ static void handle_key(App *a, SDL_Keycode k) {
     }
 
     /* lector */
-    if (a->doc_is_pdf && a->pdf_zoom > 100 &&
+    if (a->doc_is_pdf && pdf_display_zoom(a) > 100 &&
         (k == SDLK_UP || k == SDLK_DOWN)) {
         /* PDF ampliado: ↑/↓ desplazan la página; el cambio de página queda
            en ←/→, Espacio, PageUp/PageDown y Enter. */
@@ -5663,6 +6370,11 @@ int main(int argc, char **argv) {
     app.pdf_worker.from_child_r = -1;
     app.pdf_worker.failed_page = -1;
     app.pdf_worker.job_page = -1;
+    app.pending_page = -1;
+    app.pending_zoom = 100;
+    app.page_tex_zoom = 100;
+    app.next_tex_zoom = 100;
+    app.prev_tex_zoom = 100;
     app.snapshot = shot_path != NULL;
     app.ac_state = -1;
     app.last_flush_ms = SDL_GetTicks();
@@ -5684,6 +6396,8 @@ int main(int argc, char **argv) {
        2 GB de RAM manteniendo capítulos/imágenes recientes en memoria. */
     app.mctx = fz_new_context(NULL, NULL, 128 << 20);
     if (!app.mctx) { logmsg("fz_new_context falló"); return 1; }
+    memset(&app.jpx_cache, 0, sizeof app.jpx_cache);
+    fz_set_user_context(app.mctx, &app.jpx_cache);
     /* Los CSS de los EPUB suelen tener errores/fuentes faltantes: no inundar
        el log (en la netbook es lento y en serie bloquea la UI). */
     fz_set_warning_callback(app.mctx, mupdf_quiet_cb, NULL);
@@ -5714,7 +6428,10 @@ int main(int argc, char **argv) {
         pdf_worker_shutdown(&app);
         free_books(&app);
         free(app.filtered);
-        if (app.mctx) fz_drop_context(app.mctx);
+        if (app.mctx) {
+            pdfjpx_cache_clear(app.mctx, &app.jpx_cache);
+            fz_drop_context(app.mctx);
+        }
         text_cache_clear();
         if (app.sidebar_tex) SDL_DestroyTexture(app.sidebar_tex);
         if (app.ren) SDL_DestroyRenderer(app.ren);
@@ -5782,7 +6499,8 @@ int main(int argc, char **argv) {
             }
         }
         if (app.clock_show) clock_refresh(&app, time(NULL));
-        if (app.outline_pending && app.modal == MODAL_NONE &&
+        if (app.outline_pending && !pdf_async_available(&app) &&
+            app.modal == MODAL_NONE &&
             app.mode == MODE_READER && app.doc &&
             (Sint32)(now - app.outline_at) >= 0) {
             app.outline_pending = 0;
@@ -5894,10 +6612,11 @@ int main(int argc, char **argv) {
                 ? (app.next_tex && app.next_page == p)
                 : (app.prev_tex && app.prev_page == p);
             if (app.doc_is_pdf) {
-                if (app.pdf_zoom <= 100 && p >= 0 && p < app.total && !cached) {
+                if (app.pending_page < 0 && app.pdf_zoom <= 100 &&
+                    p >= 0 && p < app.total && !cached) {
                     if (g_ninput_fds > 0) {
                         app.prefetch_waiting = 0;
-                        pdf_worker_request(&app, p, app.pdf_zoom);
+                        pdf_worker_request_page(&app, p, app.pdf_zoom, 0);
                     } else {
                         app.prefetch_waiting = 0;
                         prefetch_neighbor(&app);
@@ -5922,6 +6641,14 @@ int main(int argc, char **argv) {
                 app.prefetch_waiting = 0;
                 prefetch_neighbor(&app);
             }
+        }
+        /* El outline PDF se carga en el proceso auxiliar para no bloquear el
+           hilo de UI; si el auxiliar está ocupado se pide en el próximo loop. */
+        if (app.mode == MODE_READER && app.doc && app.doc_is_pdf &&
+            app.modal == MODAL_NONE && app.outline_pending &&
+            pdf_async_available(&app)) {
+            if (pdf_worker_request_outline(&app) < 0)
+                app.outline_pending = 0;
         }
         if (!covers_preloaded) {
             covers_preloaded = 1;
@@ -5965,7 +6692,8 @@ int main(int argc, char **argv) {
             if (d < 0) d = 0;
             if ((Uint32)d < timeout) timeout = (Uint32)d;
         }
-        if (app.outline_pending && app.mode == MODE_READER && app.doc &&
+        if (app.outline_pending && !pdf_async_available(&app) &&
+            app.mode == MODE_READER && app.doc &&
             app.modal == MODAL_NONE) {
             Sint32 d = (Sint32)(app.outline_at - now);
             if (d < 0) d = 0;
@@ -6002,7 +6730,10 @@ int main(int argc, char **argv) {
     pdf_worker_shutdown(&app);
     free_books(&app);
     free(app.filtered);
-    if (app.mctx) fz_drop_context(app.mctx);
+    if (app.mctx) {
+        pdfjpx_cache_clear(app.mctx, &app.jpx_cache);
+        fz_drop_context(app.mctx);
+    }
     text_cache_clear();
     if (app.sidebar_tex) SDL_DestroyTexture(app.sidebar_tex);
     if (app.ren) SDL_DestroyRenderer(app.ren);

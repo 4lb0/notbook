@@ -5,7 +5,7 @@ set -e
 mkdir -p /tmp/build /data /run/notbook/covers /run/notbook/progress
 cp /notbook/src/*.c /notbook/src/*.h /tmp/build/
 cd /tmp/build
-cc -O2 -o notbook main.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf) -lm
+cc -O2 -o notbook main.c sha256.c bookmeta.c pdfjpx.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf libopenjp2) -lm
 
 if [ ! -f /preview/seed/index.tsv ] || [ ! -d /preview/seed/cache ]; then
   cc -O2 -o seed seed.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf) -lm

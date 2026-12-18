@@ -1025,3 +1025,234 @@ capturas (`pdf-100`, `pdf-125-scroll`, `pdf-150`, `pdf-200`, `pdf-200-scroll`,
   apagado no dejan procesos `--pdf-prefetch` huérfanos.
 - Medir spindown/julios en batería con el auxiliar ocioso y con páginas JPX
   largas, y probar PDFs sincronizados nuevos (sin caché de outline todavía).
+
+---
+
+# Lector PDF: decodificación JPX reducida y navegación/apertura asíncronas (iteración 0.5)
+
+Mediciones realizadas **en la HP Mini 110-1000 real** (Atom N270 1.6 GHz, 2 GB
+RAM, HDD, Alpine `linux/386`), build base `261218-0016` (commit `5139be7`) y
+builds de trabajo de esta iteración. Docker se usó sólo para compilar; los
+harnesses, capturas y pruebas se ejecutaron por SSH en la netbook con SDL
+`dummy`/`software` para las métricas sin pantalla. PDFs reales en
+`/data/books` (HDD): *Prompt Engineering* (68 págs., JPX), *Suma Teológica*
+(1.026 págs., 400 entradas de outline), *Compiler Design in C* (986 págs.) y
+*Bruja Brunilda en la playa* (32 págs., JPX + JBIG2). También se probó un PDF
+sintético rotado 90° con JPX/SMask.
+
+## 1. Cuellos de botella confirmados
+
+1. **Decodificación JPX a resolución completa e ignorando `l2factor` en MuPDF.**
+   `source/fitz/load-jpx.c` de MuPDF 1.28.7 llama a `opj_decode()` sin
+   `opj_set_decode_area()` ni reducción de resolución; en `image.c` la rama
+   `FZ_IMAGE_JPX` fuerza `local_l2factor = 0`. En la netbook, decodificar a
+   resolución completa las JPX de *Prompt Engineering* costaba ~3,08 s
+   (imagen principal 1740×2001) + ~0,64 s (máscara JPX) por página fría;
+   *Bruja Brunilda* tiene JPX de 2903×3948 (~6,0 s una sola imagen) más una
+   máscara JBIG2 (~0,94 s). Reducir el tamaño del pixmap destino no cambiaba
+   el costo (verificado en la iteración anterior y reconfirmado con
+   `cp_reduce`).
+2. **Navegación explícita bloqueando el hilo de UI.** Con el auxiliar de
+   prefetch anterior, si el usuario pedía una página antes de que terminara el
+   prefetch o navegaba a una página no prefetcheada, `reader_next/prev/goto`
+   renderizaba de forma síncrona (hasta ~1,7 s con JPX reducida o ~5 s antes de
+   `pdfjpx`), congelando teclado y cancelación.
+3. **`open_book()` PDF síncrono.** Abrir *Prompt*/*Bruja* bloqueaba el hilo de
+   UI 4,45 s / 17,40 s antes de `pdfjpx`; aun con JPX reducida quedaban 1,5–2,6 s
+   de render síncrono antes del primer frame.
+4. **Outline PDF en el hilo de UI.** El temporizador diferido podía bloquear
+   ~269 ms (Suma, 400 entradas) cuando la caché no existía; el outline no se
+   compartía con el proceso auxiliar.
+5. **Zoom con re-render completo síncrono.** `Z` bloqueaba el hilo de UI
+   mientras rasterizaba el nuevo nivel (en JPX podían ser segundos) y no
+   reutilizaba niveles ya generados.
+6. **Memoria de imágenes JPX decodificadas.** MuPDF decodificaba y almacenaba
+   en su store las imágenes a resolución completa; en *Bruja* el HWM del
+   proceso llegó a ~184–208 MB; el proceso auxiliar con store de 32 MB no
+   podía retener una página completa.
+
+## 2. Capacidades investigadas (OpenJPEG 2.5.4 / MuPDF 1.28.7)
+
+Se verificó en la netbook, con un binario de prueba enlazado a `libopenjp2`
+2.5.4 y los streams JPX extraídos de los PDFs reales:
+
+| Imagen JPX | Completa (`cp_reduce=0`) | 1/2 (`cp_reduce=1`) | 1/4 (`cp_reduce=2`) | 1/8 (`cp_reduce=3`) | 1/16 (`cp_reduce=4`) |
+|---|---:|---:|---:|---:|---:|
+| Prompt mask 1740×2001 | 643 ms | 217 ms | 86 ms | 46 ms | 32 ms |
+| Prompt main 1740×2001 (3 comp.) | 3082 ms | 932 ms | 286 ms | 140 ms | 96 ms |
+| Bruja 2903×3948 (3 comp.) | 6005 ms | 1343 ms | 367 ms | 126 ms | 61 ms |
+
+Conclusiones:
+- `opj_dparameters_t.cp_reduce` funciona muy bien: 1/4 tarda ~10× menos y
+  1/8 ~40× menos. MuPDF no expone ese control (su `fz_load_jpx()` no recibe
+  `l2factor`), por lo que se implementó un camino propio con OpenJPEG.
+- `opj_set_decode_area()` (ROI/tiles) y `opj_set_decoded_resolution_factor()`
+  existen en OpenJPEG, pero las páginas escaneadas son una sola imagen de
+  página completa en un único tile y se necesita toda la vista: reducir la
+  resolución (`cp_reduce`) es la herramienta adecuada; ROI no aporta acá.
+- MuPDF **sí** respeta `l2factor` para JPEG y para máscaras JBIG2 al pedir
+  `fz_get_pixmap_from_image` con una `ctm` destino reducida; para JPX no.
+  En JBIG2 el decodificador sigue trabajando a resolución completa, pero la
+  salida se subsamplea durante la lectura y se evita el pixmap gigante y el
+  `fz_scale_pixmap()` posterior (~290 ms y ~11 MB menos por máscara).
+- Se descartaron: display lists (ya rechazadas en la iteración anterior),
+  cambios de tamaño destino sin `cp_reduce`, y decodificación por bandas/ROI.
+
+## 3. Cambios implementados
+
+- **`src/pdfjpx.c` + `src/pdfjpx.h`:** `fz_device` envoltorio que reenvía todo
+  al draw device interno y en `fill_image` intercepta imágenes `/JPXDecode`.
+  Calcula `cp_reduce` según el tamaño real en píxeles de la imagen en el
+  dispositivo (`ctm` ya transformada por zoom) con margen 0,8; decodifica con
+  OpenJPEG a memoria (stream de callbacks), convierte componentes 8-bit a un
+  `fz_pixmap` con el colorspace original, decodifica máscaras JPX igual o pide
+  máscaras no-JPX a MuPDF con `l2factor` equivalente, combina color+máscara con
+  `fz_new_pixmap_from_color_and_mask()` y entrega un `fz_image` al draw device.
+  Cualquier variante no soportada (CMYK/SYCC, submuestreo, 1/16 bpc, alpha
+  interno, decode/colorkey, máscara rara) devuelve `NULL` y MuPDF dibuja la
+  imagen original: nunca se rompe la corrección visual. Caché LRU de 4
+  imágenes reducidas por `fz_context` (App y auxiliar), acotada, con claves
+  `fz_image*` + `reduce`.
+- **Apertura/navegación/zoom asíncronos en el proceso auxiliar:** el auxiliar
+  persistente (`notbook --pdf-prefetch`) acepta `"página zoom\n"` (hasta zoom
+  200%, `memfd` ampliado para 1400×1056×4 + 100 KB de outline) y `outline\n`.
+  `open_book()` PDF abre el documento, cuenta páginas y delega el primer frame
+  al auxiliar; devuelve el control en **3,6–31 ms** y dibuja un estado
+  “Cargando página…” liviano. `reader_goto/next/prev` y `pdf_cycle_zoom()` usan
+  el mismo mecanismo con estado `pending_page/pending_zoom`: si el pedido
+  explícito coincide con el prefetch en curso se promueve (no se duplica); si
+  no, se mata al auxiliar con `SIGKILL` y se lanza el nuevo pedido, sin encolar
+  renders obsoletos. `pdf_commit_pending()` instala la textura, mueve la página
+  anterior a vecina cuando corresponde, guarda progreso y recién ahí la página
+  pedida queda visible. `input_wait()` agrega el pipe de resultado al `poll()`
+  y se llama a `pdf_worker_poll()` antes de procesar teclas para no descartar
+  un prefetch que terminó junto con la tecla.
+- **Transición de zoom con raster temporal y caché acotada:** al pulsar `Z` se
+  actualiza el zoom lógico y se muestra inmediatamente el raster anterior
+  escalado (preview) mientras el auxiliar genera el nuevo; 4 slots de textura
+  por página (100/125/150/200) permiten volver a un nivel ya visto sin
+  re-renderizar. Al cambiar de página se libera la caché de zoom. No hay
+  texturas sin tope.
+- **Outline asíncrono:** en la primera apertura PDF sin caché, el loop pide
+  `outline` al auxiliar; el auxiliar serializa `página<TAB>profundidad<TAB>título`
+  en el `memfd` y el loop aplica/cachea el resultado (`pdf-v1`) sin bloquear
+  entrada. `C` sigue cargando síncrono si se pide antes; el temporizador de
+  respaldo queda sólo para snapshots/entornos sin fds de entrada.
+- **`pdf_commit_pending` y estados:** la página visible/no visible se separa
+  de la página pedida; `save_progress()` sólo se llama al committed visible;
+  `Esc`/biblioteca/suspensión/apagado cancelan el pedido y matan al auxiliar.
+- **Build:** `Dockerfile` y `Dockerfile.dev` agregan `openjpeg-dev` (sólo
+  build); `scripts/build-iso.sh` y `scripts/preview-inner.sh` compilan
+  `pdfjpx.c` y enlazan `libopenjp2` (runtime ya provisto por `mupdf-libs`).
+
+## 4. Mediciones antes / después en la HP Mini real
+
+Build base: `261218-0016` (`5139be7`). Build nuevo: código de esta iteración.
+Los tiempos “request” son sólo el costo del hilo de UI al encolar; **no** son
+el tiempo de render. “Visible” es el tiempo hasta que la textura pedida se
+muestra en pantalla.
+
+### Apertura / primera página usable
+
+| PDF | Base `open_book` (bloqueante) | Nuevo request UI | Nuevo hasta primera página visible | Total nuevo | Auxiliar RSS inicial |
+|---|---:|---:|---:|---:|---:|
+| Prompt Engineering (JPX) | 4453.8 ms | 3.6 ms | 1560.8 ms | **1564.4 ms** | 12.0 MB |
+| Suma Teológica | 246.3 ms | 7.6 ms | 268.0 ms | 275.6 ms | 9.5 MB |
+| Compiler Design in C | 343.7 ms | 31.6 ms | 369.9 ms | 401.5 ms | 11.4 MB |
+| Bruja Brunilda (JPX 2903×3948) | 17398.1 ms | 9.0 ms | 2556.2 ms | **2565.2 ms** | 10.3 MB |
+
+Prompt/Bruja aceleran 2,8×/6,8× por `pdfjpx`; Suma/Compiler pagan ~25–58 ms
+de arranque del auxiliar (fork/exec + abrir el doc en el hijo) a cambio de que
+la UI quede libre de entrada desde los primeros ~8–32 ms.
+
+### Render frío / navegación explícita (página 2; pedido antes de que termine el prefetch)
+
+| PDF | Base render frío síncrono | Nuevo handler de tecla | Nuevo visible desde la tecla | Base + prefetch bloqueante | Nota |
+|---|---:|---:|---:|---:|---|
+| Prompt Engineering | 5015.2 ms | 0.02 ms | 1727.1 ms (con auxiliar ya 30 ms adelantado) | 5007.9 ms prefetch síncrono | JPX reducida + auxiliar |
+| Suma Teológica | 4.2 ms (pág. 2) / 108.9 ms (goto lejano) | 0.03 ms (goto 0.06 ms) | 4.3 ms (pág. 2) / 116.7 ms (goto pág. 3) | 5.6 ms prefetch | el auxiliar queda caliente |
+| Compiler Design | 4.5 ms | 0.02 ms | 5.3 ms | 5.8 ms prefetch | |
+| Bruja Brunilda | 16123.7 ms | 0.02 ms | 2594.4 ms | prefetch síncrono anterior | JPX + máscara reducidas |
+
+Navegación rápida (3 `→` seguidos durante render): handlers de **~0,02–4,9
+ms** cada uno; se cancelan los pedidos obsoletos y la página final pedida
+queda visible (Suma: 291 ms; Prompt: 247 ms; no se renderizan páginas
+intermedias descartadas). `Esc` durante el pendiente vuelve a la biblioteca
+sin esperar al render.
+
+### Render tibio / zoom
+
+| PDF | Warm re-render página actual (base → nuevo) | Zoom 125 agudo (preview UI) | Zoom 150 agudo | Zoom 200 agudo | Volver a 100 cacheado |
+|---|---:|---:|---:|---:|---:|
+| Prompt Engineering | 126 → 151 ms | 236 ms (0.06 ms) | 324 ms (0.08 ms) | 3072 ms (0.09 ms; `cp_reduce=1`) | **0 ms** (0.02 ms) |
+| Suma Teológica | 3.2 → 3.3 ms | 14.5 ms (0.06 ms) | 19.1 ms (0.09 ms) | 34.0 ms (0.08 ms) | **0 ms** (0.02 ms) |
+| Compiler Design | 3.6 → 3.7 ms | 15.2 ms (0.05 ms) | 22.8 ms (0.08 ms) | 38.9 ms (0.08 ms) | **0 ms** (0.02 ms) |
+| Bruja Brunilda | 238 → 282 ms | 1202 ms (0.05 ms) | 466 ms (0.09 ms) | 2010 ms (0.09 ms) | **0 ms** (0.02 ms) |
+
+En todos los zooms el raster anterior escalado se ve en el siguiente frame
+(<50 ms) aunque el render nítido del auxiliar tarde; sólo zoom 200% de JPX
+grande sigue costando ~2–3 s para la versión nítida (mitigado por preview y
+caché de slots; no se bajó más la resolución para no perder detalle a 200%).
+`Bruja` tiene un pequeño costo extra (+44 ms) al re-renderizar la misma
+página en el proceso principal por el escalado del raster reducido; la
+navegación normal usa texturas prefetcheadas y no lo paga.
+
+### Outline PDF (caché vacía)
+
+| PDF | Base carga síncrona (temporizador) | Nuevo request UI | Nuevo outline aplicado en fondo |
+|---|---:|---:|---:|
+| Suma Teológica (400 entradas) | ~269 ms bloqueando UI | 0.63 ms | 133.3 ms (en auxiliar) |
+| Prompt Engineering (45 entradas) | ~38 ms | 0.05 ms | 14.1 ms |
+| Bruja Brunilda (0 entradas) | — | 0.05 ms | 2.9 ms |
+
+### Validación visual / rotación
+
+- `Prompt` página 2 y `Bruja` página 4 comparadas base vs nuevo a 408×528 /
+  385×528: diferencia media **1,89 / 1,57 niveles** de 255 (máx. 70/56 en
+  bordes por remuestreo; 0,23%/0,76% de píxeles >32). Sin artefactos
+  estructurales.
+- PDF sintético con página `/Rotate 90` y JPX/SMask: salida idéntica
+  (`max diff 0`) y dimensiones correctas 683×528.
+- Capturas `--shot` de zoom/scroll en la netbook (`pdf-100`, `pdf-125`,
+  `pdf-125-scroll`, `pdf-150`, `pdf-200`, `pdf-200-scroll`, `pdf-next-reset`)
+  siguen funcionando; también se validó `Draw`/snapshot síncrono en snapshot.
+
+## 5. Memoria, auxiliar y HDD
+
+- **Padre:** RSS ~11,5–12,2 MB en harness (sin SDL/llvmpipe) al abrir PDF;
+  texturas SDL de página+vecinas+spare y caché de zoom de 4 slots (máx.
+  ~7,6 MB típico en retrato); el `memfd` virtual es ~6 MB pero sólo se tocan
+  las páginas del pixmap actual (~1,5 MB a 100%, ~3,5 MB a 200%).
+- **Auxiliar:** RSS inicial ~9,5–12 MB; store MuPDF acotado 32 MB; caché JPX
+  de 4 imágenes acotada; un solo proceso por PDF abierto, bloqueado en
+  `read()` del pipe cuando está ocioso (sin CPU periódica). Se mata con
+  `SIGKILL` al volver a la biblioteca, abrir otro libro, suspender, apagar,
+  salir o reemplazar un render en curso. Se verificó que no quedan procesos
+  `--pdf-prefetch` huérfanos tras los harness.
+- **Memoria JPX:** HWM del harness en Prompt bajó de ~67–84 MB a ~32 MB; en
+  Bruja de ~184–208 MB a ~21–28 MB (el auxiliar tiene el suyo, ~10 MB).
+- **HDD:** mismo patrón de lectura secuencial de páginas; el auxiliar abre el
+  mismo PDF en sólo lectura y queda caliente. No se agregaron escrituras
+  periódicas ni a `/data`; la caché de outline se guarda igual que antes sólo
+  cuando hace falta. Cancelar un render y relanzar el auxiliar reabre el PDF
+  (páginas ya en page cache del kernel; costo de inicio/acceso reflectado en
+  los tiempos de cancelación/reemplazo).
+
+## 6. Compromisos, límites y validación pendiente
+
+- `pdfjpx` no cubre JPX CMYK/SYCC/submuestreadas/alpha interno: cae al camino
+  original de MuPDF (correcto pero lento); se podría extender si aparecen PDFs
+  reales así.
+- Primer página de Suma/Compiler tarda ~25–58 ms más en verse que antes
+  (arranque del auxiliar), pero la UI ya responde a los ~8–32 ms y no se
+  congela; en Prompt/Bruja la primera página es 2,8–6,8× más rápida.
+- Zoom 200% de JPX grande aún tarda ~2–3 s para nitidez final (preview
+  inmediato, input libre); una futura versión podría mostrar primero
+  `cp_reduce=2` y refinarse en segundo plano si se acepta doble textura.
+- El auxiliar mata su contexto al cancelar un render en curso (SIGKILL): el
+  siguiente pedido paga arranque/decodificación fría; se priorizó cancelación
+  instantánea sobre conservar caché.
+- Falta probar con teclado físico la build final desplegada (zoom/scroll,
+  navegación durante “Cargando página”, `Esc`, `G`, `C`), tapa/suspensión y
+  reanudación con auxiliar activo/ocioso, apagado y ausencia de huérfanos en
+  la HP Mini, y medición de batería/spindown con el auxiliar en reposo.

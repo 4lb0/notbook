@@ -1,5 +1,5 @@
 FROM alpine:edge
-RUN apk add --no-cache build-base pkgconf mupdf-dev sdl2-dev sdl2_ttf-dev \
+RUN apk add --no-cache build-base pkgconf mupdf-dev sdl2-dev sdl2_ttf-dev openjpeg-dev \
       mupdf-libs sdl2 sdl2_ttf \
       font-merriweather font-inter font-source-sans font-dejavu
 WORKDIR /notbook
