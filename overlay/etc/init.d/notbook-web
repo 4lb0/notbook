@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="Servidor web local para gestionar libros (subir/borrar/renombrar)"
+
+command="/usr/local/bin/notbook-web"
+command_background="yes"
+pidfile="/run/notbook-web.pid"
+
+depend() {
+  need localmount
+  after notbook-data
+}
+
+start_pre() {
+  checkpath --directory --mode 0755 /run
+}

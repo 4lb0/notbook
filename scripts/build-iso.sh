@@ -106,7 +106,7 @@ for s in devfs dmesg udev udev-trigger; do svc $s sysinit; done
 svc notbook-splash sysinit
 for s in modules sysctl hostname bootmisc seedrng localmount; do svc $s boot; done
 svc notbook-powertune boot
-for s in notbook-data notbook-evmon notbook-net notbook-wifiled; do svc $s default; done
+for s in notbook-data notbook-evmon notbook-net notbook-wifiled notbook-web; do svc $s default; done
 for s in mount-ro killprocs savecache; do svc $s shutdown; done
 # el módulo bochs (QEMU stdvga) y e1000 se autocargan por modalias; nada extra.
 
@@ -119,11 +119,13 @@ echo "build id: $BUILD_ID"
   cc -O2 -Wall -DNOTBOOK_BUILD_ID="\"$BUILD_ID\"" -o notbook main.c sha256.c bookmeta.c pdfjpx.c $(pkg-config --cflags --libs mupdf sdl2 SDL2_ttf libopenjp2) -lm
   cc -O2 -Wall -o evmon evmon.c
   cc -O2 -Wall -o wifiled wifiled.c
+  cc -O2 -Wall -o webd webd.c
   cc -O2 -Wall -o seed seed.c sha256.c bookmeta.c $(pkg-config --cflags --libs mupdf) -lm
 )
 install -m 755 /work/build/notbook "$R/usr/local/bin/notbook"
 install -m 755 /work/build/evmon "$R/usr/local/bin/notbook-evmon"
 install -m 755 /work/build/wifiled "$R/usr/local/bin/notbook-wifiled"
+install -m 755 /work/build/webd "$R/usr/local/bin/notbook-web"
 
 say "Precomputando índice y portadas"
 mkdir -p "$R/usr/share/notbook"
