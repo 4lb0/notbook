@@ -120,7 +120,7 @@ En KMSDRM, `SDL_WaitEventTimeout` de SDL2 no es bloqueante y cae en un bucle de 
 
 Sólo se redibuja cuando hay cambios (`need_redraw`), con temporizadores para OSD, batería, atenuación/apagado de pantalla, importación USB y flush.
 
-- **Pantalla inactiva:** tras 60 s sin teclas se atenúa al 35% del brillo configurado (mín. 5%) y tras 300 s se apaga la retroiluminación (`/sys/class/backlight/*/bl_power = 4`). Cualquier tecla despierta la pantalla y se consume sin ejecutar su acción (ni generar texto). La reanudación de tapa envía `SIGUSR1` a la app para restaurar brillo; `notbook-power` reanuda WiFi y pantalla. El brillo elegido por el usuario no se modifica en `/run/notbook/brightness`.
+- **Pantalla inactiva:** tras 60 s sin teclas se atenúa al 35% del brillo configurado (mín. 5%) y tras 300 s se apaga la retroiluminación (`/sys/class/backlight/*/bl_power = 4`). Cualquier tecla despierta la pantalla y se consume sin ejecutar su acción (ni generar texto). La reanudación de tapa envía `SIGUSR1` a la app para restaurar brillo; `notbook-power` reanuda WiFi y pantalla. **Brillo inicial:** si no existe `/run/notbook/brightness` (usuario nunca lo ajustó), el default al arrancar es 15% enchufado y 5% en batería, sin persistirlo; una vez que el usuario lo ajusta se guarda `/run/notbook/brightness` y ese valor no se vuelve a tocar.
 - **CPU y audio:** `notbook-powertune` (servicio `boot`) cambia el gobernador `schedutil` a `ondemand` en ambos CPUs; en hardware bajó la residencia ociosa a 1.6 GHz de ~57% a ~0.2% (99% en 800 MHz) sin cambiar la latencia de teclas. `notbook-power.conf` no carga `snd_hda_intel`/`snd_hda_codec_idt` (el producto no usa audio), eliminando el códec/controlador HDA activo y su IRQ.
 
 #### Motor EPUB, cachés y memoria

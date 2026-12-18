@@ -49,7 +49,7 @@ make clean          # limpia artefactos de out/
 - Redibujar sólo ante cambios (`need_redraw`). La barra lateral se cachea en render target (con fallback si el renderer no lo soporta); las cachés de texto/ancho son acotadas. No agregar trabajo bloqueante ni escaneos de `/dev/input` periódicos en reposo.
 - `notbook-evmon` debe seguir durmiendo en `poll()` con `inotify` sobre `/dev/input` (sin timeout cuando inotify está disponible); reacciona a tapa, botón de encendido y teclas de brillo.
 - La app debe seguir usando `poll()` bloqueante (sin sondeo de `/data/books`/USB cada 5 s: inotify + netlink), redibujar sólo con cambios y mantener el apagado por inactividad (60 s atenuar, 300 s `bl_power=4`; cualquier tecla despierta sin ejecutar acción). Si un fd de entrada desaparece (`POLLHUP/POLLERR`) hay que cerrarlo y quitarlo de la lista para evitar busy loop.
-- CPU en `ondemand` vía `notbook-powertune`; audio HDA blacklisteado (`notbook-power.conf`) porque el producto no usa audio.
+- CPU en `ondemand` vía `notbook-powertune`; audio HDA blacklisteado (`notbook-power.conf`) porque el audio no se usa ni se va a usar. Brillo inicial sin archivo de usuario: 15% AC / 5% batería; una vez que el usuario lo ajusta, `/run/notbook/brightness` manda y no se toca más.
 
 ### HDD, energía y persistencia
 

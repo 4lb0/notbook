@@ -1373,7 +1373,7 @@ Los cambios de estabilización/splash no agregan trabajo periódico en reposo; e
 
 # Optimización de autonomía con WiFi siempre encendida (iteración 0.7)
 
-Build final: **`notbook 0.4` (`261218-1531`)**, desplegado y arrancado en la HP Mini real; rootfs `eb399ee6…`, initramfs `b9254cb5…` (ISO `out/notbook-x86-20261218.iso`). Backup del sistema anterior en `/data/.notbook-backup-261218-1341` (no toca `/data`).
+Build final: **`notbook 0.4` (`261218-1631`)**, desplegado y arrancado en la HP Mini real (incluye el build `261218-1531` medido en batería más el ajuste de brillo inicial); rootfs `e8f3d0ae…`, initramfs `c68a08ec…` (ISO `out/notbook-x86-20261218.iso`). Backup del sistema anterior en `/data/.notbook-backup-261218-1341` (no toca `/data`). Se validó además el arranque en frío **en batería** con `261218-1631`: WiFi conectó sola, LED `connected`, `ondemand`, sin módulos `snd*` y disco en política de batería.
 
 ## Alcance y medición de batería
 
@@ -1396,7 +1396,8 @@ Método de batería usado: `BAT1` expone sólo `charge_now`/`charge_full`/`volta
 
 1. **Gobernador CPU `ondemand`** (`overlay/usr/local/bin/notbook-powertune`, servicio `notbook-powertune` en boot): ambos CPUs pasan de `schedutil` a `ondemand`. Medición real de `time_in_state` en 30 s ociosos: **99,1% a 800 MHz, 0,6% a 1067 MHz, 0,1% a 1333 MHz, 0,23% a 1600 MHz** (antes 32% a 800 MHz / 57% a 1,6 GHz).
 2. **Audio HDA deshabilitado** (`overlay/etc/modprobe.d/notbook-power.conf`): blacklist de `snd_hda_intel` y `snd_hda_codec_idt` (el producto no tiene audio). Verificado tras el boot final: no se cargan módulos `snd*`, desaparece la IRQ 24; `power_save=1` queda como opción si se carga manualmente.
-3. **Pantalla por inactividad** (`src/main.c`): a los 60 s sin teclas atenúa al 35% del brillo configurado (mín. 5%; con 15% guardado queda en 5% = 199.218) y a los 300 s apaga la retroiluminación con `bl_power=4`. La primera tecla despierta y se consume (no pasa de página ni escribe texto); la reanudación por tapa/`SIGUSR1` también restaura brillo. Sin timers periódicos: sólo dos deadlines únicos en `poll()`.
+3. **Pantalla por inactividad y brillo inicial** (`src/main.c`, `overlay/usr/local/bin/notbook-brightness`): a los 60 s sin teclas atenúa al 35% del brillo configurado (mín. 5%) y a los 300 s apaga la retroiluminación con `bl_power=4`. La primera tecla despierta y se consume (no pasa de página ni escribe texto); la reanudación por tapa/`SIGUSR1` también restaura brillo. Sin timers periódicos: sólo dos deadlines únicos en `poll()`.
+   **Brillo inicial:** si el usuario nunca ajustó el brillo (no existe `/run/notbook/brightness`), el default es **15% con AC y 5% en batería**, calculado al arrancar (y por `notbook-brightness` si se usa una tecla física); no se persiste como si fuera una elección del usuario. En cuanto el usuario lo ajusta (teclas `[`/`]`/`-`/`+` o `notbook-brightness`), se guarda en `/run/notbook/brightness` (y se vuelca a `/data/state/brightness`) y ese valor manda siempre, en AC o batería, sin volver a tocarse. Probado con script aislado: sin archivo aplica 15% (AC) / 5% (batería) sin crear el archivo; con archivo de usuario 42% aplica 42% en ambos estados.
 4. **Loop event-driven y robusto** (`src/main.c`):
    - inotify sobre `/data/books` y `/run/notbook` (sello `/run/notbook/usb-imported`) en lugar del `stat()` cada 5 s; netlink route (`RTMGRP_LINK|RTMGRP_IPV4_IFADDR`) para IP/enlace en lugar de esperar el sondeo de batería; timeout base 30 s.
    - Si un fd de `/dev/input/event*` devuelve `POLLHUP/POLLERR/POLLNVAL` o `ENODEV/EIO` (teclado USB desconectado, `uinput` destruido) se cierra y elimina de la lista: evita busy loop al 100% (detectado durante la prueba de teclado virtual).
@@ -1454,6 +1455,43 @@ Lecturas e interpretación:
 - La cuantización del gauge (~1 mAh por muestra, ~±0,4 W en ventanas de 2 min) **no permite separar con significancia estadística** la diferencia de ~0,2 W entre pantalla encendida al 15%, atenuada al 5% y apagada; el brillo guardado por el usuario (15%) ya es muy bajo y el backlight pesa poco frente al resto de la plataforma. El ahorro de pantalla será mayor con brillos altos (≥50%); el mecanismo `bl_power=4` está verificado y funcionando.
 - La prueba confirma el requisito central: **en batería la WiFi siguió encendida y operativa, el LED permaneció en `connected` y el disco quedó en `standby`**, sin apagado automático de radio ni desconexiones.
 - No se midieron en batería los escenarios de PDF escaneado/JPX ni transferencia WiFi activa; los cambios de página y renders son transitorios (ya medidos en CPU/tiempo en iteraciones previas) y no hay consumo continuo adicional en reposo.
+
+## Pruebas adicionales en batería (build `261218-1631`, sin AC)
+
+Tras el build `1531` se desplegó el `261218-1631` (sólo agrega defaults de brillo inicial y confirma audio HDA deshabilitado) **con el equipo todavía desenchufado**. El `deploy` subió rootfs/initramfs por WiFi, reinició y se validó **arranque en frío en batería**:
+
+- Log de arranque: `alimentación: batería` a los 19,6 s, `notbook 0.4 (261218-1631)`, `biblioteca: 53 libros (22 desde squashfs)`, `display-ready` a los 29,5 s.
+- WiFi conectó automáticamente en batería (IP `192.168.1.121`, `ufw`/`wpa_supplicant`+`udhcpc` vivos, `state=connected`), LED en 255, `ondemand` en ambos CPU, **sin módulos `snd*`**, brillo persistido 5% (archivo de usuario), disco en política de batería.
+
+### Descarga acumulada y duración estimada
+
+- **Primer tramo (build `1531`, sin reboot):** desenchufe a uptime 517 s con 100%; a uptime 3431 s (48,6 min después) el equipo estaba en **67%** → 33% en 48,6 min = **0,682%/min**; extrapolación lineal **~2,44 h** para 100→0%.
+- **Segundo tramo (build `1631`, arranque en frío en batería):** 64% cerca del arranque → 45% a uptime 1645 s (26,8 min con uso/pruebas) = **0,710%/min**; extrapolación **~2,35 h**.
+- **Global:** 100% → 45% en ~79 min totales (incluyendo subida de deploy y reinicio), ~**0,70%/min**, autonomía estimada **~2,4–2,5 h** desde 100% hasta 0% en lector con WiFi conectado y pantalla 5%/apagada; restaban ~50 min hasta el umbral de suspensión automática (10%) y ~64 min hasta 0% al momento de la última muestra. La capacidad de diseño es 2550 mAh y la salud actual ~78% (charge_full 1993 mAh), así que en una batería nueva el mismo perfil rendiría proporcionalmente más.
+
+### WiFi/LED encendido vs apagado (medido en batería, pantalla apagada, `ondemand`)
+
+Comparación apareada de 231 s por fase sobre el build `1631` (se apagó WiFi con `notbook-wifi off` durante la medición y el script la reconectó sola al terminar; LED pasó de azul 255 a ámbar 0 y volvió a conectado):
+
+| Fase (231 s, pantalla `bl_power=4`, disco `standby`) | `Δcharge` | Corriente media | Voltaje medio | Potencia | LED / WiFi |
+|---|---:|---:|---:|---:|---|
+| WiFi conectado | 57,0 mAh | **0,886 A** | 11,242 V | **9,97 W** | `connected` / 255 |
+| WiFi apagado (soft-off) | 51,0 mAh | **0,793 A** | 11,201 V | **8,89 W** | `disabled` / 0 |
+| Diferencia apareada | 6,0 mAh | **~0,09 A** | — | **~1,0 W** | (cuantización del gauge ~±0,3 W) |
+
+Lecturas previas con WiFi conectado y pantalla apagada dieron 0,803 A / 9,64 W; el costo de mantener WiFi+LED encendidos queda en el orden de **~0,5–1,1 W** según la cuantización de 1 mAh del gauge. Al reconectar, el script dejó IP `192.168.1.121`, `state=connected`, LED 255 y ambos daemons activos; no se perdió la sesión SSH de los scripts de fondo.
+
+### Gobernador `ondemand` vs `schedutil` (batería, pantalla apagada, WiFi conectado)
+
+A/B de 230 s por fase en el mismo arranque:
+
+| Fase | `Δcharge` | Corriente | Potencia | Nota |
+|---|---:|---:|---:|---|
+| `ondemand` | 53 mAh | 0,827 A | 9,21 W | ambos CPU |
+| `schedutil` | 54 mAh | 0,843 A | 9,35 W | ambos CPU, restaurado a `ondemand` |
+| `ondemand` (verificación posterior) | 25 mAh en 110 s | 0,816 A | 9,03 W | gobernador restaurado |
+
+La diferencia de potencia en batería (~0,15–0,3 W) está cerca del ruido de cuantización del gauge, pero `ondemand` nunca fue peor y la mejora de residencia de frecuencia (57%→0,2% a 1,6 GHz) es clara y sin costo de latencia; se mantiene `ondemand`.
 
 ## Mapeo del LED (HP Mini 110-1000)
 

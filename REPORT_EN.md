@@ -1230,7 +1230,7 @@ Stabilization/splash changes add no periodic idle work; the only new boot cost i
 
 # Battery-life optimization with Wi-Fi always on (iteration 0.7)
 
-Final build: **`notbook 0.4` (`261218-1531`)**, built, deployed and booted on the real HP Mini (rootfs `eb399ee6…`, initramfs `b9254cb5…`, ISO `out/notbook-x86-20261218.iso`). The previous system was backed up to `/data/.notbook-backup-261218-1341` without touching `/data`.
+Final build: **`notbook 0.4` (`261218-1631`)**, deployed and booted on the real HP Mini (includes build `261218-1531` measured on battery plus the initial-brightness adjustment; rootfs `e8f3d0ae…`, initramfs `c68a08ec…`, ISO `out/notbook-x86-20261218.iso`). The previous system was backed up to `/data/.notbook-backup-261218-1341` without touching `/data`. Cold boot on **battery** was also validated with `261218-1631`: Wi-Fi connected automatically, LED `connected`, `ondemand`, no `snd*` modules and battery disk policy applied.
 
 ## Scope and battery measurement
 
@@ -1252,8 +1252,9 @@ Battery method: `BAT1` exposes only `charge_now`/`charge_full`/`voltage_now` (`c
 ## Changes implemented
 
 1. **CPU governor `ondemand`** (`overlay/usr/local/bin/notbook-powertune`, boot service `notbook-powertune`): both CPUs switch from `schedutil` to `ondemand`. Measured real 30 s idle `time_in_state`: **99.1% at 800 MHz, 0.6% at 1067, 0.1% at 1333, 0.23% at 1600 MHz** (vs 32% at 800 / 57% at 1.6 GHz).
-2. **HDA audio disabled** (`overlay/etc/modprobe.d/notbook-power.conf`): blacklist `snd_hda_intel` and `snd_hda_codec_idt` (product rule: no audio). Final boot verifies no `snd*` modules and no IRQ 24; `power_save=1` remains as an option if loaded manually.
-3. **Idle display dimming/blanking** (`src/main.c`): after 60 s without keys dim to 35% of configured brightness (min 5%; with saved 15% it becomes 5% = 199,218) and after 300 s turn the backlight off with `bl_power=4`. The first key wakes the screen and is consumed (no page turn, no text input); lid/resume `SIGUSR1` also restores brightness. No periodic timers: only two one-shot deadlines in `poll()`.
+2. **HDA audio permanently disabled** (`overlay/etc/modprobe.d/notbook-power.conf`): blacklist `snd_hda_intel`, `snd_hda_codec_idt` and `snd_hda_codec_generic` (audio is not used and will not be used in notbook). Final boot verifies no `snd*` modules and no IRQ 24; `power_save=1` remains as an option if loaded manually.
+3. **Idle display dimming/blanking and initial brightness** (`src/main.c`, `overlay/usr/local/bin/notbook-brightness`): after 60 s without keys dim to 35% of configured brightness (min 5%) and after 300 s turn the backlight off with `bl_power=4`. The first key wakes the screen and is consumed (no page turn, no text input); lid/resume `SIGUSR1` also restores brightness. No periodic timers: only two one-shot deadlines in `poll()`.
+   **Initial brightness:** if the user has never adjusted brightness (no `/run/notbook/brightness` file), the default is **15% on AC and 5% on battery**, chosen at startup (and by `notbook-brightness` if a hardware key is used); it is not persisted as a user choice. As soon as the user adjusts it (`[`/`]`/`-`/`+` keys or `notbook-brightness`), it is stored in `/run/notbook/brightness` (flushed to `/data/state/brightness`) and that value always wins, on AC or battery, without being touched again. Verified with an isolated script test: no file applies 15% (AC) / 5% (battery) without creating the file; user file 42% applies 42% in both states.
 4. **Event-driven, robust event loop** (`src/main.c`):
    - inotify on `/data/books` and `/run/notbook` (`/run/notbook/usb-imported`) replaces the 5 s `stat()` poll; netlink route (`RTMGRP_LINK|RTMGRP_IPV4_IFADDR`) updates IP/link immediately; base timeout 30 s.
    - If an `/dev/input/event*` fd reports `POLLHUP/POLLERR/POLLNVAL` or `ENODEV/EIO` (USB keyboard unplugged, `uinput` destroyed), it is closed and removed from the list, preventing a 100% CPU busy loop (found during the virtual-keyboard test).
@@ -1311,6 +1312,43 @@ Interpretation:
 - Gauge quantization (~1 mAh per sample, ~±0.4 W over 2 min windows) **cannot statistically separate** the ~0.2 W difference among 15% screen on, 5% dimmed and off; the user's saved brightness (15%) is already very low and the backlight is small compared to the platform. Display savings are larger at high brightness (≥50%); the `bl_power=4` mechanism itself is verified working.
 - The test confirms the central requirement: **on battery Wi-Fi stayed enabled and operational, LED stayed `connected`, and the disk stayed in `standby`**, with no automatic radio shutdown or disconnects.
 - Scanned/JPX PDF and active Wi-Fi transfer scenarios were not measured on battery; page turns/renders are transient (already timed in earlier iterations) and add no continuous idle load.
+
+## Additional on-battery tests (build `261218-1631`, AC unplugged)
+
+After build `1531`, build `261218-1631` (only adds initial brightness defaults and confirms HDA audio disabled) was deployed **while the unit was still unplugged**. `deploy` uploaded rootfs/initramfs over Wi-Fi, rebooted, and **cold boot on battery** was validated:
+
+- Boot log: `alimentación: batería` at 19.6 s, `notbook 0.4 (261218-1631)`, `biblioteca: 53 libros (22 desde squashfs)`, `display-ready` at 29.5 s.
+- Wi-Fi connected automatically on battery (IP `192.168.1.121`, `wpa_supplicant`+`udhcpc` alive, `state=connected`), LED at 255, `ondemand` on both CPUs, **no `snd*` modules**, persisted user brightness 5%, battery disk policy applied.
+
+### Accumulated discharge and estimated runtime
+
+- **First leg (build `1531`, no reboot):** unplugged at uptime 517 s at 100%; at uptime 3431 s (48.6 min later) it was at **67%** → 33% in 48.6 min = **0.682%/min**; linear extrapolation **~2.44 h** 100→0%.
+- **Second leg (build `1631`, battery cold boot):** 64% near boot → 45% at uptime 1645 s (26.8 min including tests) = **0.710%/min**; extrapolation **~2.35 h**.
+- **Overall:** 100% → 45% in ~79 min total (including deploy upload and reboot), ~**0.70%/min**, estimated **~2.4–2.5 h** from 100% to 0% reading with Wi-Fi connected and screen 5%/off; at the last sample ~50 min remained to the 10% auto-suspend threshold and ~64 min to 0%. Design capacity is 2550 mAh and current health ~78% (charge_full 1993 mAh), so a new battery would scale proportionally at the same profile.
+
+### Wi-Fi/LED on vs off (measured on battery, screen off, `ondemand`)
+
+Paired 231 s per phase on build `1631` (Wi-Fi turned off with `notbook-wifi off` for the measurement and reconnected automatically by the script afterwards; LED went from blue 255 to amber 0 and back to connected):
+
+| Phase (231 s, display `bl_power=4`, disk `standby`) | `Δcharge` | Mean current | Mean voltage | Power | LED / Wi-Fi |
+|---|---:|---:|---:|---:|---|
+| Wi-Fi connected | 57.0 mAh | **0.886 A** | 11.242 V | **9.97 W** | `connected` / 255 |
+| Wi-Fi off (soft-off) | 51.0 mAh | **0.793 A** | 11.201 V | **8.89 W** | `disabled` / 0 |
+| Paired difference | 6.0 mAh | **~0.09 A** | — | **~1.0 W** | (gauge quantization ~±0.3 W) |
+
+Earlier connected/blank samples gave 0.803 A / 9.64 W; keeping Wi-Fi+LED on therefore costs on the order of **~0.5–1.1 W** given the 1 mAh gauge quantization. After restore the script left IP `192.168.1.121`, `state=connected`, LED 255 and both daemons alive; no background script lost its session.
+
+### CPU `ondemand` vs `schedutil` (battery, screen off, Wi-Fi connected)
+
+A/B 230 s phases on the same boot:
+
+| Phase | `Δcharge` | Current | Power | Note |
+|---|---:|---:|---:|---|
+| `ondemand` | 53 mAh | 0.827 A | 9.21 W | both CPUs |
+| `schedutil` | 54 mAh | 0.843 A | 9.35 W | both CPUs, restored to `ondemand` |
+| `ondemand` (follow-up check) | 25 mAh in 110 s | 0.816 A | 9.03 W | governor restored |
+
+The battery-power difference (~0.15–0.3 W) is near gauge quantization noise, but `ondemand` was never worse and the frequency-residency improvement (57%→0.2% at 1.6 GHz) is clear with no latency cost; `ondemand` is kept.
 
 ## LED state mapping (HP Mini 110-1000)
 
