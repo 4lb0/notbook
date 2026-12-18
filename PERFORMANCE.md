@@ -1147,7 +1147,7 @@ Conclusiones:
 
 ## 4. Mediciones antes / después en la HP Mini real
 
-Build base: `261218-0016` (`5139be7`). Build nuevo: código de esta iteración.
+Build base: `261218-0016` (`5139be7`). Build nuevo: código de esta iteración, compilado y desplegado en la HP Mini como build `261218-0150` (commit `e71c493`) y verificado arrancando con la app leyendo un PDF real (`Bruja Brunilda. Tontorrona`) y el auxiliar persistente ocioso (~12,4 MB RSS, `sleeping`).
 Los tiempos “request” son sólo el costo del hilo de UI al encolar; **no** son
 el tiempo de render. “Visible” es el tiempo hasta que la textura pedida se
 muestra en pantalla.

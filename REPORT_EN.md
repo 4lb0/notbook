@@ -1012,7 +1012,7 @@ Findings:
 
 ## 4. Before / after measurements on the real HP Mini
 
-Base build: `261218-0016` (`5139be7`). New build: this iteration's code.
+Base build: `261218-0016` (`5139be7`). New build: this iteration's code, compiled and deployed on the HP Mini as build `261218-0150` (commit `e71c493`) and verified booting with the app reading a real PDF (`Bruja Brunilda. Tontorrona`) and the helper idle (`sleeping`, ~12.4 MB RSS).
 “Request” times are only UI-thread submission cost; **not** render time.
 “Visible” is time until the requested texture is displayed.
 
