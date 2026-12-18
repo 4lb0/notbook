@@ -1,0 +1,20 @@
+#!/bin/sh
+# Ajustes de bajo consumo al arranque.
+# En el Atom N270, schedutil mantenía ~57% de la residencia ociosa a 1.6 GHz;
+# ondemand baja a 800 MHz en reposo y escala en ~10 ms (transición ACPI), sin
+# afectar la latencia de navegación. No toca el brillo ni servicios.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/var/log/notbook-powertune.log
+mkdir -p /var/log /run/notbook 2>/dev/null || true
+: > "$LOG" 2>/dev/null || true
+for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+  [ -w "$g" ] || continue
+  avail=${g%/*}/scaling_available_governors
+  if [ -r "$avail" ] && grep -qw ondemand "$avail"; then
+    cur=$(cat "$g" 2>/dev/null)
+    if [ "$cur" != ondemand ]; then
+      echo ondemand > "$g" 2>/dev/null && echo "cpu $(basename "$(dirname "$g")"): $cur -> ondemand" >> "$LOG"
+    fi
+  fi
+done
+exit 0

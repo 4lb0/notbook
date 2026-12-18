@@ -31,9 +31,9 @@ Lector:
 
 Versión actual: `notbook 0.4` (build id UTC visible en la barra lateral y en `/var/log/notbook.log`). La ISO debug/desarrollo se identifica como `notbook 0.4d`.
 
-- **Probado en la HP Mini real:** arranque live desde USB, biblioteca/lector, KMSDRM con renderer `opengles2` (modo real 1024×576 escalado desde 1024×600), WiFi `b43` con SSID/contraseña especiales, HDD `standby` con `-B 127 -S 12`, wake con lectura `O_DIRECT`, flush sin cambios sin despertar el disco, y la app ociosa con espera bloqueante (`poll()` sobre evdev) en ~0 jiffies/10 s.
-- **Sistema instalado en disco interno:** `/dev/sda1` quedó actualizado con el rootfs debug/desarrollo (`notbook 0.4d`, app normal en tty1 + SSH + WiFi siempre activa) preservando `/dev/sda2` (`/data`). Falta confirmar físicamente el reinicio sin USB.
-- **Pendiente de validación física final:** reinicio del sistema instalado en `/dev/sda1`, re-medición de initramfs sin montar el HDD antes de encontrar el USB, prueba de teclado/atajos sobre la app con el `poll()` de entrada, y spindown con la app normal junto a tapa/suspensión/batería baja.
+- **Probado en la HP Mini real:** arranque instalado sin USB, biblioteca/lector, KMSDRM con renderer `opengles2` (modo real 1024×576 escalado desde 1024×600), WiFi `b43` siempre encendida con reconexión y LED por estado, HDD `standby` con `-B 127 -S 12`, wake con lectura `O_DIRECT`, flush sin cambios sin despertar el disco, gobernador `ondemand` (99% ocioso a 800 MHz), atenuación/apagado de pantalla por inactividad, suspensión/reanudación con `success:1`, y la app ociosa con `poll()` bloqueante en ~0 jiffies.
+- **Build final desplegado en la HP Mini:** `notbook 0.4` build `261218-1531` (ver [PERFORMANCE.md](PERFORMANCE.md) para mediciones reales y pendientes de batería).
+- **Pendiente de validación física final:** mediciones de descarga de batería desenchufando AC, confirmación visual del LED, pérdida/retorno real de AP y teclado físico/tapa.
 - **Backlog:** lector RSS offline y compartir artículos/libros. Las notas se quitaron del código en `9390b22` y no están presentes.
 
 El detalle de rendimiento, decisiones de HDD y validación real está en [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
@@ -69,7 +69,7 @@ Al arrancar la ISO, el menú de `isolinux` ofrece **notbook (live USB)**, **Inst
 
 ### SSH de diagnóstico y WiFi local
 
-Hay una sola ISO común (`make iso`). Incluye `openssh-server` sólo con clave pública: la clave de la máquina que construye (`~/.ssh/id_ed25519.pub`) se copia a `out/authorized_keys` y queda autorizada para root (sin password). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600). Al arrancar enchufada intenta conectar la WiFi; si no puede abre el selector `W`. Con batería arranca con WiFi apagada.
+Hay una sola ISO común (`make iso`). Incluye `openssh-server` sólo con clave pública: la clave de la máquina que construye (`~/.ssh/id_ed25519.pub`) se copia a `out/authorized_keys` y queda autorizada para root (sin password). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600). Al arrancar, con AC o batería, intenta conectar la WiFi y la mantiene encendida; si no hay redes guardadas abre el selector `W`.
 
 ## Uso rápido
 

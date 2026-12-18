@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Gobernador CPU ondemand y ajustes de bajo consumo"
+
+depend() {
+  after modules
+  before bootmisc
+}
+
+start() {
+  ebegin "Aplicando ajustes de bajo consumo"
+  /usr/local/bin/notbook-powertune
+  eend $?
+}

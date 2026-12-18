@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="LED de WiFi b43 según estado real de conexión"
+
+command="/usr/local/bin/notbook-wifiled"
+command_background="yes"
+pidfile="/run/notbook-wifiled.pid"
+
+depend() {
+  need localmount
+  after notbook-data
+}
+
+start_pre() {
+  checkpath --directory --mode 0755 /run
+}

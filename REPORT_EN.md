@@ -1225,3 +1225,101 @@ Stabilization/splash changes add no periodic idle work; the only new boot cost i
 - Confirm on the HP Mini physical keyboard: `Z`/arrows in PDF, `G`, `C`, `Esc`, theme/font (`T`, `,`, `.`) and shortcuts during “Cargando página”.
 - Lid/suspend/resume with helper active and idle, poweroff (`Q`), and no orphans after resume.
 - Battery consumption/spindown with idle helper and long JPX pages.
+
+---
+
+# Battery-life optimization with Wi-Fi always on (iteration 0.7)
+
+Final build: **`notbook 0.4` (`261218-1531`)**, built, deployed and booted on the real HP Mini (rootfs `eb399ee6…`, initramfs `b9254cb5…`, ISO `out/notbook-x86-20261218.iso`). The previous system was backed up to `/data/.notbook-backup-261218-1341` without touching `/data`.
+
+## Scope and battery-measurement limitation
+
+The HP Mini was inspected and measured over SSH on real hardware (Atom N270, 2 GB RAM, ST9160314AS HDD, BCM4312, 945GM, Alpine `linux/386`). **The unit stayed on AC power throughout this session**: AC unplugging was requested for battery-discharge measurements and the user answered it was not possible at that time. Therefore:
+
+- **No battery-discharge (mAh/Wh, W, runtime) before/after numbers were measured** in this iteration; no runtime improvement percentage is claimed from thin air.
+- Real-hardware proxies that drive consumption were measured: CPU frequency residency, CPU ticks/idleness, context switches, C-states, disk I/O (`/proc/diskstats`), network traffic (`/proc/net/dev`), LED state/triggers, backlight/`bl_power`, loaded modules/IRQs, Wi-Fi link state, and a real suspend/resume test with `rtcwake`.
+- The battery only exposes `charge_now`/`charge_full`/`voltage_now` (`charge_full=1,993,000 µAh`, `voltage_now≈12.51 V`; no readable `power_now`/`current_now`). Pending method: sample every 60 s in each reproducible scenario and compute `ΔW = (Δcharge_now [µAh] / 3.6e6) * voltage [V] / Δt [h]` (or use the 24.9 Wh usable capacity).
+
+## Hardware and baseline (build `261218-1341`, AC)
+
+- **CPU:** `acpi-cpufreq` 800/1067/1333/1600 MHz, `schedutil`; CPU ~99.8% idle; 30 s idle cpu0 residency: **57.4% at 1.6 GHz**, 32.1% at 800 MHz, 10.4% at 1067 MHz (`time_in_state`). `intel_idle` C1E/C2/C4 (C4 dominant).
+- **App/daemons:** app 0 jiffies over 30 s; `poll()` lacked HUP/ERR cleanup for vanished input devices (a removed device could make the loop spin at 100%; fixed below).
+- **Disk:** 0 sectors read/written over 30 s idle; AC APM `-B 254 -S 0`; battery `-B 127 -S 12` previously validated.
+- **Display:** `intel_backlight` max `3,984,375`, saved brightness 15% = `597,656`, `bl_power=0`; **no idle dimming/blanking** (backlight always on).
+- **Wi-Fi:** `b43`/BCM4312 associated, LED `b43-phy0::radio` `trigger=phy0radio`, `brightness=255`; `iw dev wlan0 set power_save on` returns **`-95 Not supported`** (b43 exposes no nl80211 PSM); `wpa_supplicant` running, `udhcpc` one-shot (`-n -q`, no daemon renewal); old policy turned Wi-Fi off on battery boot/unplug.
+- **Audio:** `snd_hda_intel` loaded with `power_save=0`, HDA controller/codec active (`0000:00:1b.0`, IRQ 24) despite the product having no audio.
+- **Books:** `biblioteca: 53 libros (0 desde squashfs)` — 22 bundled books with identical content in `/data/books` had different mtimes, so they were read from `/data` instead of SquashFS, and cache lookup preferred `/data/state/cache` over `/usr/share/notbook/cache`.
+- **Suspend:** `/sys/power/mem_sleep` = `[deep]`, `/sys/power/state` includes `mem`; RTC wakealarm available (`rtcwake`).
+
+## Changes implemented
+
+1. **CPU governor `ondemand`** (`overlay/usr/local/bin/notbook-powertune`, boot service `notbook-powertune`): both CPUs switch from `schedutil` to `ondemand`. Measured real 30 s idle `time_in_state`: **99.1% at 800 MHz, 0.6% at 1067, 0.1% at 1333, 0.23% at 1600 MHz** (vs 32% at 800 / 57% at 1.6 GHz).
+2. **HDA audio disabled** (`overlay/etc/modprobe.d/notbook-power.conf`): blacklist `snd_hda_intel` and `snd_hda_codec_idt` (product rule: no audio). Final boot verifies no `snd*` modules and no IRQ 24; `power_save=1` remains as an option if loaded manually.
+3. **Idle display dimming/blanking** (`src/main.c`): after 60 s without keys dim to 35% of configured brightness (min 5%; with saved 15% it becomes 5% = 199,218) and after 300 s turn the backlight off with `bl_power=4`. The first key wakes the screen and is consumed (no page turn, no text input); lid/resume `SIGUSR1` also restores brightness. No periodic timers: only two one-shot deadlines in `poll()`.
+4. **Event-driven, robust event loop** (`src/main.c`):
+   - inotify on `/data/books` and `/run/notbook` (`/run/notbook/usb-imported`) replaces the 5 s `stat()` poll; netlink route (`RTMGRP_LINK|RTMGRP_IPV4_IFADDR`) updates IP/link immediately; base timeout 30 s.
+   - If an `/dev/input/event*` fd reports `POLLHUP/POLLERR/POLLNVAL` or `ENODEV/EIO` (USB keyboard unplugged, `uinput` destroyed), it is closed and removed from the list, preventing a 100% CPU busy loop (found during the virtual-keyboard test).
+5. **Wi-Fi always enabled** (`overlay/usr/local/bin/notbook-wifi`, `notbook-sync`, `notbook-data-mount`, `src/main.c`, `overlay/etc/modprobe.d/notbook-wifi.conf`):
+   - `b43` is no longer blacklisted and loads at boot.
+   - On boot (AC **or battery**) the app connects saved networks; automatic shutoff on battery boot/unplug was removed. `notbook-sync` reuses the existing connection and no longer turns Wi-Fi off at the end on battery. Explicit shutdown (`W → Apagar WiFi`/physical switch) remains soft-off amber.
+   - **Persistent DHCP:** `udhcpc -f -p /run/notbook/udhcpc.pid` stays running and renews leases; `wpa_supplicant` keeps retrying if the AP disappears. With `NOTBOOK_WIFI_PERSIST=1` (boot/button) if the AP is initially down both keep retrying in the background without opening a modal or turning the radio off; the app shows “WiFi sin conexión; reintentando…”.
+   - **Suspend/resume:** `notbook-power` and `suspend_now()` call `notbook-wifi resume` after waking; it re-enables the interface, restarts `wpa_supplicant`/`udhcpc` only if missing, and `notbook-power` sends `SIGUSR1` to the app to wake screen/state. Wi-Fi is not disconnected before suspend.
+6. **Event-driven Wi-Fi LED** (`src/wifiled.c`, default service `notbook-wifiled`): C daemon independent of the reader; listens to netlink route, `/dev/rfkill`, uevent and inotify (`/run/notbook`, `/sys/class/leds|net|rfkill`), always owns `trigger=none` and is the only writer of `brightness`. Fixed states block in indefinite `poll()` (0 wakeups measured idle); `connecting`/`not_connected` wake only to toggle the LED.
+7. **Bundled books from SquashFS / preferred cache** (`src/main.c`): accept a sha256 match from the cached index against `/usr/share/notbook/index.tsv` even when mtimes differ; `find_cache_file()` checks `/run/notbook/cache`, `/usr/share/notbook/cache`, then `/data/state/cache`. Final boot log: **`biblioteca: 53 libros (22 desde squashfs)`** (was 0).
+8. **Service/script cleanup:** `notbook-wifi-off` is a compatibility no-op (boot auto-off removed); Wi-Fi scripts no longer touch LED triggers; `notbook-sync` keeps network daemons running after sync.
+
+## After measurements (real hardware, build `261218-1531`, AC)
+
+30 s idle sample with screen dimmed/no keys, reader open, Wi-Fi connected, and the debug SSH listener temporarily stopped to exclude repeated host probes to port 22 (the external probes generated unrelated network/CPU load; the listener auto-restarts afterwards):
+
+| Metric | Baseline (`261218-1341`) | After (`261218-1531`) |
+|---|---:|---:|
+| CPU governor | `schedutil` | `ondemand` (both CPUs) |
+| Idle residency at 1.6 GHz (cpu0, 30 s) | **57.4%** | **0.23%** |
+| Idle residency at 800 MHz (cpu0, 30 s) | 32.1% | **99.1%** |
+| Total CPU busy (30 s, 2 threads) | ~0.15% | ~0.15% (99.8% idle) |
+| App `utime+stime` / context switches | 0 jiffies / ~0–10 per 30 s | 1 tick (~10 ms) / ~10 per 30 s |
+| `notbook-wifiled` idle | n/a | 0 ticks, **0 context switches** |
+| `notbook-evmon` idle | 0 ticks | 0 ticks, 0 context switches |
+| Disk (`/proc/diskstats`, 30 s) | 0 sectors | **0 sectors** |
+| Idle network (`wlan0`, 30 s) | ~9.2 KB RX / 148 B TX | ~5.9 KB RX / 688 B TX (LAN background) |
+| Audio modules/IRQ | HDA loaded, IRQ 24, active | no `snd*`, no IRQ 24 |
+| Books from SquashFS | 0 of 22 | **22 of 22** |
+| Connected LED | `phy0radio` / 255 | `trigger=none` / 255 steady, state `connected` |
+| Idle screen | no dim/blank | 5% at 60 s, `bl_power=4` at 300 s |
+
+Additional functional tests on the real unit:
+
+- **LED:** connected = `state=connected`, `brightness=255` steady; `notbook-wifi disconnect` → `connecting` with `brightness` alternating 255/0 every ~300 ms; after 8 s → `not_connected` alternating every ~900 ms; reconnect → `connected`; `notbook-wifi off` → `disabled`, `brightness=0` steady; `connect` → `connected`; `resume` after killing `wpa_supplicant`+`udhcpc` → processes restarted, IP and `connected` state restored.
+- **Reconnection:** `ip link set wlan0 down/up` → app state `connecting` then back to `connected` in ~2 s, keeping `wpa_supplicant`/`udhcpc` and IP.
+- **Suspend/resume:** 18 s RTC alarm + `notbook-power suspend`; `/sys/kernel/debug/suspend_stats` **`success: 1, fail: 0`**; uptime +21.48 s, IP `192.168.1.121`, LED `connected` 255, `wpa_supplicant`/`udhcpc`/`wifiled` alive, screen brightness restored.
+- **Keyboard and screen:** with a virtual `uinput` keyboard (picked up by the app after restart), `→` advanced page 74 → 75; after 60 s the screen dimmed to 5% and a later `→` only woke the screen (page stayed 75, brightness 597,656); destroying the `uinput` device left the app at 0 ticks/5 s (HUP fix works).
+- **Backlight blanking:** idle off verified (`bl_power=4`, log `pantalla: apagada por inactividad`); wake via `SIGUSR1`/key restores `bl_power=0` and the user brightness.
+
+## LED state mapping (HP Mini 110-1000)
+
+Verified hardware: a single LED class device `/sys/class/leds/b43-phy0::radio` (`max_brightness=255`), bi-color; the HP manual documents **blue = wireless device on, amber = all wireless devices off**. The driver exposes neither an independent dark/off state nor a timer blink trigger (available triggers: `phy0radio/phy0assoc/phy0rx/phy0tx/rfkill0`). Literal “disabled = LED off” and “connected = steady amber” cannot both be represented distinctly, so the closest reliable behavior was implemented, preserving the connected indication the user said already worked:
+
+| Real Wi-Fi state | LED (`trigger=none`) | `brightness` | LED wakeups |
+|---|---|---|---:|
+| Disabled / explicit off / no radio | Steady amber (hardware “wireless off” indicator) | 0 | 0 |
+| Enabled, not connected (no AP/IPv4) | Slow blink (alternating blue/amber) | 255/0 every 900 ms | blink only |
+| Connecting / reconnecting / waiting DHCP | Fast blink (8 s grace, then slow) | 255/0 every 300 ms | blink only |
+| Connected (associated + IPv4) | Steady blue (hardware “radio on” state) | 255 | 0 |
+
+`notbook-wifiled` rewrites `trigger=none` on startup/LED change so other triggers cannot override it. State is published in `/run/notbook/wifiled.state` for diagnostics. RX/TX activity indication was intentionally not added so it cannot mask link state.
+
+## Wi-Fi power saving and suspend trade-off
+
+- `iw dev wlan0 set power_save on` → `command failed: Not supported (-95)`; `b43` exposes no nl80211 PSM, so no unsupported wireless power-save mode was enabled. No periodic background scans while connected (wpa_supplicant only scans when association is lost).
+- Persistent `wpa_supplicant` + `udhcpc` avoid periodic disconnect/reconnect cycles; DHCP renews leases without dropping sessions.
+- Suspend keeps Wi-Fi associated (no disconnect before `mem`) and reuses the connection/IP after resume in the RTC test; the actual S3 power cost of keeping association vs reconnecting was not measured with a wattmeter/battery. `resume` tolerates driver association loss by restarting missing daemons/letting `wpa_supplicant` retry.
+
+## Regressions, trade-offs and pending work
+
+- **No battery/W numbers:** blocked by inability to unplug AC in this session; still pending: run the 8 scenarios on battery and record `Δcharge_now`/`voltage_now` (plus `hdparm -C`/`diskstats`, LED, `bl_power`) before/after. Runtime improvement is qualitative, backed by measured proxies (CPU residency 57%→0.2% at 1.6 GHz, audio off, screen dimmed/off, zero daemon wakeups/disk I/O in idle), not a measured battery percentage.
+- **LED:** visual color was not confirmed with the user (“no toques nada de eso, ya funciona”); sysfs mapping/transitions were verified. If steady amber is required for connected, the hardware forces choosing another distinguishable state for disabled (no independent dark state).
+- **Real AP loss/restore:** emulated with `wlan0 down/up`; physically cutting/restoring the AP remains to be tested (including DHCP renewal).
+- **Physical lid:** suspend tested via RTC alarm + `notbook-power suspend`; physical lid close/open remains to confirm app screen wake (`SIGUSR1` path already tested).
+- **UX trade-offs:** screen dims to 5% at 60 s (current brightness setting 15%) and blanks at 5 min; any key only wakes. Constants `DIM_IDLE_MS`/`BLANK_IDLE_MS`/`DIM_PERCENT` in `src/main.c` are tunable. Battery boot and HDD spindown with Wi-Fi always on could not be physically tested on battery; disk policy is unchanged (`-B 127 -S 12` on battery) and Wi-Fi does not touch `/data`.
+- **Build:** app/wifiled compile clean with `-Wall`; `make iso` only emits the expected `update-extlinux.conf` initramfs warnings.

@@ -12,6 +12,11 @@ case "${1:-}" in
     if [ -w /sys/power/state ]; then
       echo mem > /sys/power/state 2>/dev/null || true
     fi
+    # Al reanudar: asegurar WiFi activa/DHCP y despertar la pantalla de la app
+    # (el cierre de tapa no genera una tecla). No pisa un apagado explícito.
+    /usr/local/bin/notbook-wifi resume >/dev/null 2>&1 || true
+    pid=$(pidof notbook 2>/dev/null | awk '{print $1}')
+    [ -n "$pid" ] && kill -USR1 "$pid" 2>/dev/null || true
     ;;
   poweroff)
     if ! /usr/local/bin/notbook-flush; then sync; fi

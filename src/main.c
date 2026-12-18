@@ -15,8 +15,10 @@
 #include <ifaddrs.h>
 #include <linux/input.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -102,7 +104,9 @@
 
 #define FLUSH_INTERVAL_MS 120000
 #define BATTERY_POLL_MS 30000
-#define USB_POLL_MS 5000
+#define DIM_IDLE_MS 60000
+#define BLANK_IDLE_MS 300000
+#define DIM_PERCENT 35
 #define LOW_BATTERY_PCT 10
 #define OSD_MS 1600
 #define ADJUST_DEBOUNCE_MS 300
@@ -291,6 +295,9 @@ typedef struct {
     Uint32 next_power_ms;
     int need_redraw;
     int first_present_pending; /* primer present KMSDRM: doble frame */
+    int screen_state; /* 0 normal, 1 atenuada, 2 apagada */
+    Uint32 last_input_ms;
+    Uint32 suppress_text_until; /* tecla que despertó pantalla no debe escribir */
 
     /* Estado de energía / WiFi para la barra derecha */
     int battery_present;
@@ -301,7 +308,6 @@ typedef struct {
     int wifi_searching;
     int wifi_physical_off;
     int wifi_button_pending;
-    int wifi_unplug_pending;
 
     /* Tipografía del lector (v2: tamaño e interlineado ajustables) */
     int font_size;
@@ -368,7 +374,6 @@ typedef struct {
 
     /* IP de red y detección de cambios externos en /data/books */
     char net_ip[32];
-    time_t books_stamp;
 
     /* Capítulo actual según el outline del EPUB */
     char chapter[200];
@@ -417,6 +422,13 @@ static int g_rfkill_fd = -1;
 static int g_rfkill_changed = 0;
 static int g_uevent_fd = -1;
 static int g_power_changed = 0;
+static int g_books_fd = -1;   /* inotify /data/books */
+static int g_run_fd = -1;     /* inotify /run/notbook (usb-imported) */
+static int g_books_changed = 0;
+static int g_import_changed = 0;
+static int g_net_fd = -1;     /* rtnetlink: enlaces/IP */
+static int g_net_changed = 0;
+static volatile sig_atomic_t g_wake_signal = 0;
 
 static int evbit_set(const unsigned long *bits, int code) {
     return (bits[code / (8 * sizeof(long))] >> (code % (8 * sizeof(long)))) & 1UL;
@@ -458,10 +470,41 @@ static void open_input_fds(void) {
             g_uevent_fd = -1;
         }
     }
+    /* Cambios de la biblioteca (rsync/SMB/USB) y sello de importación sin
+       sondear /data (HDD) cada 5 s: inotify despierta sólo ante cambios. */
+    g_books_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (g_books_fd >= 0 &&
+        inotify_add_watch(g_books_fd, BOOKS_DIR,
+                          IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM |
+                          IN_CLOSE_WRITE | IN_ATTRIB) < 0) {
+        close(g_books_fd);
+        g_books_fd = -1;
+    }
+    g_run_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (g_run_fd >= 0 &&
+        inotify_add_watch(g_run_fd, RUN_DIR,
+                          IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM |
+                          IN_CLOSE_WRITE | IN_ATTRIB) < 0) {
+        close(g_run_fd);
+        g_run_fd = -1;
+    }
+    /* Estado de enlace/IP de wlan0 por netlink (sin polling). */
+    g_net_fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
+                      NETLINK_ROUTE);
+    if (g_net_fd >= 0) {
+        struct sockaddr_nl sa;
+        memset(&sa, 0, sizeof sa);
+        sa.nl_family = AF_NETLINK;
+        sa.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+        if (bind(g_net_fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+            close(g_net_fd);
+            g_net_fd = -1;
+        }
+    }
 }
 
 static void input_wait(int timeout_ms) {
-    struct pollfd pfds[MAX_INPUT_FDS + 3];
+    struct pollfd pfds[MAX_INPUT_FDS + 6];
     int nfds = g_ninput_fds;
     for (int i = 0; i < g_ninput_fds; i++) {
         pfds[i].fd = g_input_fds[i];
@@ -492,13 +535,51 @@ static void input_wait(int timeout_ms) {
         pfds[nfds].revents = 0;
         nfds++;
     }
+    int books_pos = -1, run_pos = -1, net_pos = -1;
+    if (g_books_fd >= 0) {
+        books_pos = nfds;
+        pfds[nfds].fd = g_books_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    if (g_run_fd >= 0) {
+        run_pos = nfds;
+        pfds[nfds].fd = g_run_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    if (g_net_fd >= 0) {
+        net_pos = nfds;
+        pfds[nfds].fd = g_net_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
     int r = poll(pfds, (nfds_t)nfds, timeout_ms);
     if (r > 0) {
+        /* Un dispositivo de entrada que desaparece (uinput destruido, teclado
+           USB desconectado) deja el fd en HUP/ERR: si se queda en poll(),
+           el loop gira al 100% de CPU. Cerrarlo y quitarlo de la lista. */
+        int keep = 0;
         for (int i = 0; i < g_ninput_fds; i++) {
-            if (!(pfds[i].revents & POLLIN)) continue;
-            char buf[512];
-            while (read(g_input_fds[i], buf, sizeof buf) > 0) {}
+            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close(g_input_fds[i]);
+                continue;
+            }
+            if (pfds[i].revents & POLLIN) {
+                char buf[512];
+                ssize_t n;
+                while ((n = read(g_input_fds[i], buf, sizeof buf)) > 0) {}
+                if (n < 0 && (errno == ENODEV || errno == EIO)) {
+                    close(g_input_fds[i]);
+                    continue;
+                }
+            }
+            g_input_fds[keep++] = g_input_fds[i];
         }
+        g_ninput_fds = keep;
         if (rfkill_pos >= 0 && (pfds[rfkill_pos].revents & POLLIN)) {
             struct {
                 uint32_t idx;
@@ -518,12 +599,40 @@ static void input_wait(int timeout_ms) {
             char buf[64];
             while (read(g_pdf_wake_fd, buf, sizeof buf) > 0) {}
         }
+        if (books_pos >= 0 && (pfds[books_pos].revents & POLLIN)) {
+            char buf[4096];
+            while (read(g_books_fd, buf, sizeof buf) > 0) {}
+            g_books_changed = 1;
+        }
+        if (run_pos >= 0 && (pfds[run_pos].revents & POLLIN)) {
+            char buf[4096] __attribute__((aligned(4)));
+            ssize_t n;
+            while ((n = read(g_run_fd, buf, sizeof buf)) > 0) {
+                size_t off = 0;
+                while (off + sizeof(struct inotify_event) <= (size_t)n) {
+                    struct inotify_event *ie = (struct inotify_event *)(buf + off);
+                    if (ie->len > 0 && strcmp(ie->name, "usb-imported") == 0)
+                        g_import_changed = 1;
+                    off += sizeof(struct inotify_event) + ie->len;
+                }
+            }
+        }
+        if (net_pos >= 0 && (pfds[net_pos].revents & POLLIN)) {
+            char buf[4096];
+            while (recv(g_net_fd, buf, sizeof buf, 0) > 0) {}
+            g_net_changed = 1;
+        }
     }
 }
 
 static void on_term_signal(int sig) {
     (void)sig;
     g_quit = 1;
+}
+
+static void on_wake_signal(int sig) {
+    (void)sig;
+    g_wake_signal = 1;
 }
 
 static void install_term_signals(void) {
@@ -535,6 +644,8 @@ static void install_term_signals(void) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
+    sa.sa_handler = on_wake_signal;
+    sigaction(SIGUSR1, &sa, NULL);
 }
 
 static double mono_ms(void) {
@@ -671,10 +782,12 @@ static int ends_book(const char *name) {
     return ends_epub(name) || ends_pdf(name);
 }
 
-/* Busca un archivo de caché en /run/notbook/cache, /data/state/cache o
-   /usr/share/notbook/cache. Devuelve 0 y la ruta encontrada si existe. */
+/* Busca un archivo de caché en /run/notbook/cache, /usr/share/notbook/cache
+   (SquashFS de solo lectura, libros incluidos) o /data/state/cache. Las
+   cachés de libros incluidos se prefieren en SquashFS para no despertar el
+   HDD de datos. Devuelve 0 y la ruta encontrada si existe. */
 static int find_cache_file(const char *name, char *out, size_t sz) {
-    static const char *dirs[] = { CACHE_DIR, CACHE_DATA_DIR, CACHE_SHARE_DIR };
+    static const char *dirs[] = { CACHE_DIR, CACHE_SHARE_DIR, CACHE_DATA_DIR };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         snprintf(out, sz, "%s/%s", dirs[i], name);
         if (access(out, R_OK) == 0) return 0;
@@ -1233,6 +1346,57 @@ static int brightness_set(int pct) {
     return pct;
 }
 
+/* Apagado/encendido del backlight (FB_BLANK_POWERDOWN). El panel LVDS de la
+   HP Mini admite bl_power=4; apaga sólo la retroiluminación y el scanout KMS
+   sigue listo para el próximo frame, sin reabrir SDL/DRM. */
+static void set_backlight_power(int val) {
+    glob_t g;
+    if (glob("/sys/class/backlight/*", 0, NULL, &g) != 0) return;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/bl_power", g.gl_pathv[i]);
+        FILE *f = fopen(path, "w");
+        if (f) { fprintf(f, "%d\n", val); fclose(f); }
+    }
+    globfree(&g);
+}
+
+/* Estado de la pantalla por inactividad: 0 normal, 1 atenuada (35%, mín 5%),
+   2 retroiluminación apagada. Cualquier tecla despierta sin ejecutar la acción
+   de esa tecla. */
+static void screen_set_state(App *a, int st) {
+    if (a->screen_state == st) return;
+    if (st == 2) {
+        set_backlight_power(4);
+        logmsg("pantalla: apagada por inactividad");
+    } else {
+        set_backlight_power(0);
+        int pct = brightness_get();
+        if (st == 1) {
+            pct = pct * DIM_PERCENT / 100;
+            if (pct < 5) pct = 5;
+            logmsg("pantalla: atenuada por inactividad (%d%%)", pct);
+        } else if (a->screen_state != 0) {
+            logmsg("pantalla: encendida");
+        }
+        apply_brightness_sysfs(pct);
+    }
+    a->screen_state = st;
+}
+
+static void screen_wake(App *a) {
+    a->last_input_ms = SDL_GetTicks();
+    if (a->screen_state != 0) screen_set_state(a, 0);
+}
+
+static void screen_update_idle(App *a, Uint32 now) {
+    Uint32 idle = now - a->last_input_ms;
+    if (a->screen_state == 0 && idle >= DIM_IDLE_MS)
+        screen_set_state(a, idle >= BLANK_IDLE_MS ? 2 : 1);
+    else if (a->screen_state == 1 && idle >= BLANK_IDLE_MS)
+        screen_set_state(a, 2);
+}
+
 static int ac_is_online(void) {
     glob_t g;
     if (glob("/sys/class/power_supply/*", 0, NULL, &g) != 0) return 0;
@@ -1518,7 +1682,6 @@ static void update_power_state(App *a, int force) {
     int old_present = a->battery_present, old_pct = a->battery_pct;
     int old_charging = a->battery_charging, old_wifi = a->wifi_up;
     int old_ac = a->ac_state;
-    int was_unplugged = (old_ac == 1);
     char old_ip[32];
     snprintf(old_ip, sizeof old_ip, "%s", a->net_ip);
     int mains = ac_is_online();
@@ -1535,7 +1698,6 @@ static void update_power_state(App *a, int force) {
             logmsg("aviso: no pude aplicar política de disco");
         logmsg("alimentación: %s", plugged ? "AC (disco siempre activo)" : "batería");
     }
-    if (was_unplugged && !plugged) a->wifi_unplug_pending = 1;
     if (force || wifi != a->wifi_up)
         a->wifi_up = wifi;
     int changed = (old_present != a->battery_present) || (old_pct != a->battery_pct) ||
@@ -1971,6 +2133,70 @@ static void free_books(App *a) {
     a->nbooks = a->capbooks = 0;
 }
 
+typedef struct {
+    char base[256];
+    char id[65];
+    long long size;
+} BundledEnt;
+
+/* Índice precomputado en SquashFS (/usr/share/notbook/index.tsv): permite
+   identificar libros incluidos por sha256 aunque el mtime de /data/books
+   difiera (copias viejas/sync), sin releer el HDD para hashear. */
+static BundledEnt *load_bundled_index(int *count) {
+    *count = 0;
+    size_t len = 0;
+    char *buf = read_whole_file("/usr/share/notbook/index.tsv", &len);
+    if (!buf) return NULL;
+    char *body = buf;
+    size_t hlen = strlen(BOOKMETA_INDEX_HEADER);
+    if (len > hlen && memcmp(buf, BOOKMETA_INDEX_HEADER, hlen) == 0 && buf[hlen] == '\n')
+        body = buf + hlen + 1;
+    BundledEnt *arr = NULL;
+    int cap = 0, n = 0;
+    char *sv = NULL;
+    for (char *line = strtok_r(body, "\n", &sv); line; line = strtok_r(NULL, "\n", &sv)) {
+        if (!*line) continue;
+        char *f[4];
+        int nf = 0;
+        char *p = line;
+        int ok = 1;
+        for (; nf < 4; nf++) {
+            f[nf] = p;
+            char *tab = strchr(p, '\t');
+            if (!tab) { if (nf < 3) ok = 0; break; }
+            *tab = 0;
+            p = tab + 1;
+        }
+        if (!ok) continue;
+        char *base = strrchr(f[3], '/');
+        base = base ? base + 1 : f[3];
+        if (!base[0]) continue;
+        if (n >= cap) {
+            int nc = cap ? cap * 2 : 32;
+            BundledEnt *na = realloc(arr, sizeof(BundledEnt) * (size_t)nc);
+            if (!na) break;
+            arr = na;
+            cap = nc;
+        }
+        BundledEnt *e = &arr[n++];
+        memset(e, 0, sizeof *e);
+        snprintf(e->id, sizeof e->id, "%s", f[0]);
+        e->size = atoll(f[1]);
+        snprintf(e->base, sizeof e->base, "%s", base);
+    }
+    free(buf);
+    *count = n;
+    return arr;
+}
+
+static const BundledEnt *find_bundled(const BundledEnt *arr, int n,
+                                      const char *base, long long size) {
+    for (int i = 0; i < n; i++)
+        if (arr[i].size == size && strcmp(arr[i].base, base) == 0)
+            return &arr[i];
+    return NULL;
+}
+
 static int find_book_by_id(App *a, const char *id) {
     if (!id || !id[0]) return -1;
     for (int i = 0; i < a->nbooks; i++)
@@ -2013,6 +2239,8 @@ static int rescan_library(App *a, const char *select_id) {
     int ncache = 0;
     int legacy_cache = 0;
     CacheEnt *cache = load_cache(&ncache, &legacy_cache);
+    int nbundled = 0;
+    BundledEnt *bundled_ids = load_bundled_index(&nbundled);
 
     DIR *d = opendir(BOOKS_DIR);
     if (d) {
@@ -2051,13 +2279,27 @@ static int rescan_library(App *a, const char *select_id) {
             b->is_pdf = ends_pdf(path);
             const char *base = strrchr(path, '/');
             base = base ? base + 1 : path;
+            if (!found) {
+                if (sha256_file(path, b->id) != 0) {
+                    logmsg("no pude hashear %s", path);
+                    continue;
+                }
+            }
+            /* Libro incluido: usar la copia SquashFS si es idéntica. Antes se
+               exigía mismo mtime; en el sistema instalado /data/books suele
+               conservar mtimes distintos. Ahora también se acepta si el
+               sha256 del índice coincide con el del índice de build. */
             char bundled[1200];
             snprintf(bundled, sizeof bundled, "/mnt/live/ro/data/books/%s", base);
             struct stat bst;
             if (stat(bundled, &bst) == 0 && S_ISREG(bst.st_mode) &&
-                (long long)bst.st_size == (long long)st.st_size &&
-                (long long)bst.st_mtime == (long long)st.st_mtime) {
-                snprintf(b->src, sizeof b->src, "%s", bundled);
+                (long long)bst.st_size == (long long)st.st_size) {
+                int same = ((long long)bst.st_mtime == (long long)st.st_mtime);
+                if (!same) {
+                    const BundledEnt *be = find_bundled(bundled_ids, nbundled, base, (long long)st.st_size);
+                    if (be && strcmp(be->id, b->id) == 0) same = 1;
+                }
+                if (same) snprintf(b->src, sizeof b->src, "%s", bundled);
             }
             if (found && legacy_cache) {
                 /* Índice anterior a la extracción OPF: regenerar sólo títulos
@@ -2073,10 +2315,6 @@ static int rescan_library(App *a, const char *select_id) {
                 if (au[0]) snprintf(b->author, sizeof b->author, "%s", au);
             }
             if (!found) {
-                if (sha256_file(path, b->id) != 0) {
-                    logmsg("no pude hashear %s", path);
-                    continue;
-                }
                 read_epub_meta(a, book_src_path(b), b->title, b->author);
                 sanitize_field(b->title, b->title, sizeof b->title);
                 sanitize_field(b->author, b->author, sizeof b->author);
@@ -2106,6 +2344,7 @@ static int rescan_library(App *a, const char *select_id) {
     }
     free(old_paths);
     free(cache);
+    free(bundled_ids);
 
     if (a->nbooks > 1)
         qsort(a->books, a->nbooks, sizeof(Book), cmp_books);
@@ -3985,15 +4224,20 @@ static void wifi_button_on(App *a) {
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
     present_current(a, 1);
+    setenv("NOTBOOK_WIFI_PERSIST", "1", 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    unsetenv("NOTBOOK_WIFI_PERSIST");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->wifi_searching = 0;
     a->modal = MODAL_NONE;
+    load_saved_wifi(a);
     update_power_state(a, 1);
     if (rc == 0) {
         timesync_try(a);
         if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
         else show_osd(a, "WiFi conectado");
+    } else if (a->nsaved_wifi > 0) {
+        show_osd(a, "WiFi sin conexión; reintentando…");
     } else {
         show_notice(a, "Redes WiFi",
                     "WiFi encendido, pero no se encontró una red guardada. Usá W para elegir una red.");
@@ -4023,23 +4267,10 @@ static void wifi_physical_off(App *a) {
     a->need_redraw = 1;
 }
 
-/* Desenchufe AC -> batería: apaga la WiFi una vez (después el usuario la
-   puede volver a prender desde el botón físico o W). */
-static void wifi_unplug_off(App *a) {
-    if (a->suspending) return;
-    if (!a->wifi_up && access(WIFI_OFF_MARK, F_OK) == 0) return;
-    system(WIFI_BIN " off >/dev/null 2>&1");
-    a->wifi_searching = 0;
-    a->wifi_physical_off = 0;
-    if (a->modal == MODAL_WIFI_LIST || a->modal == MODAL_WIFI_PASS ||
-        a->modal == MODAL_WIFI_SAVED)
-        a->modal = MODAL_NONE;
-    update_power_state(a, 1);
-    show_osd(a, "Desenchufado: WiFi apagado");
-    a->need_redraw = 1;
-}
-
-/* Arranque enchufada: conecta las redes guardadas; si no puede, abre W. */
+/* Arranque (con AC o batería): conecta las redes guardadas y mantiene la
+   radio encendida. Si la red no está disponible, wpa_supplicant/udhcpc
+   quedan reintentando en segundo plano (LED parpadea) y no se abre el
+   selector por encima de la lectura; sólo se abre W si no hay redes. */
 static void wifi_boot_connect(App *a) {
     if (a->wifi_physical_off) return;
     a->wifi_searching = 1;
@@ -4049,19 +4280,25 @@ static void wifi_boot_connect(App *a) {
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
     present_current(a, 1);
+    setenv("NOTBOOK_WIFI_PERSIST", "1", 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+    unsetenv("NOTBOOK_WIFI_PERSIST");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->wifi_searching = 0;
     a->modal = MODAL_NONE;
+    load_saved_wifi(a);
     update_power_state(a, 1);
     if (rc == 0) {
-        load_saved_wifi(a);
         timesync_try(a);
         if (a->wifi_ssid[0]) show_osd(a, "WiFi conectado: %.70s", a->wifi_ssid);
         else show_osd(a, "WiFi conectado");
         a->need_redraw = 1;
+    } else if (a->nsaved_wifi > 0) {
+        logmsg("wifi: red no disponible al arranque; reintentando en segundo plano");
+        show_osd(a, "WiFi sin conexión; reintentando…");
+        a->need_redraw = 1;
     } else {
-        logmsg("wifi: no conectó al arranque; abro selector W");
+        logmsg("wifi: sin redes guardadas al arranque; abro selector W");
         wifi_scan_and_show(a);
     }
 }
@@ -4904,12 +5141,8 @@ static void check_library_changes(App *a) {
         a->usb_stamp = ust.st_mtime;
         a->usb_pending = 1;
     }
-    /* /data/books sólo puede cambiar externamente si el rsync daemon está
-       activo (WiFi encendido); no tocar el HDD en batería. */
-    if (a->wifi_up && stat(BOOKS_DIR, &ust) == 0 && ust.st_mtime != a->books_stamp) {
-        a->books_stamp = ust.st_mtime;
-        a->usb_pending = 1;
-    }
+    /* /data/books se vigila con inotify (g_books_fd); no se hace stat
+       periódico sobre el HDD. */
 }
 
 static void reader_to_library(App *a) {
@@ -5056,11 +5289,15 @@ static void suspend_now(App *a, const char *reason) {
     a->modal = MODAL_NOTICE;
     present_current(a, 1);
     if (flush_now(a) != 0) sync();
+    screen_set_state(a, 0);
     logmsg("suspendiendo: %s", reason);
     system("echo mem > /sys/power/state");
     /* al volver */
     a->modal = MODAL_NONE;
     a->suspending = 0;
+    screen_wake(a);
+    if (spawn_async(WIFI_BIN, "resume") < 0)
+        logmsg("aviso: no pude lanzar notbook-wifi resume");
     a->next_power_ms = SDL_GetTicks() + 60000;
     if (restore_page >= 0 && restore_page < a->total && a->mode == MODE_READER &&
         a->doc && a->doc_is_pdf && a->page_tex == NULL) {
@@ -6299,7 +6536,23 @@ static void handle_event(App *a, SDL_Event *ev) {
         g_quit = 1;
         return;
     }
+    if (ev->type == SDL_KEYDOWN) {
+        Uint32 now = SDL_GetTicks();
+        a->last_input_ms = now;
+        if (a->screen_state != 0) {
+            /* Cualquier tecla sólo despierta la pantalla; no ejecuta su acción
+               ni debe generar texto en búsqueda/campos. */
+            screen_set_state(a, 0);
+            a->suppress_text_until = now + 120;
+            return;
+        }
+        handle_key(a, ev->key.keysym.sym);
+        return;
+    }
     if (ev->type == SDL_TEXTINPUT) {
+        if (a->suppress_text_until &&
+            (Sint32)(a->suppress_text_until - SDL_GetTicks()) > 0)
+            return;
         /* El teclado de la HP Mini es español (LatAm), pero SDL en KMSDRM
            usa su keymap US por defecto: la tecla física Ñ entrega ';' y con
            Shift ':' (KEY_SEMICOLON). Se traduce al carácter real; en este
@@ -6361,9 +6614,6 @@ static void handle_event(App *a, SDL_Event *ev) {
             }
         }
         return;
-    }
-    if (ev->type == SDL_KEYDOWN) {
-        handle_key(a, ev->key.keysym.sym);
     }
 }
 
@@ -6623,6 +6873,7 @@ int main(int argc, char **argv) {
     /* aplicar brillo guardado al arrancar sin reescribir estado ni marcar dirty */
     app.brightness = brightness_get();
     if (!app.snapshot) {
+        set_backlight_power(0);
         apply_brightness_sysfs(app.brightness);
         update_power_state(&app, 1);
     }
@@ -6698,7 +6949,6 @@ int main(int argc, char **argv) {
     {
         struct stat ust;
         if (stat(IMPORT_STAMP, &ust) == 0) app.usb_stamp = ust.st_mtime;
-        if (stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
     }
     request_frame(&app);
     int covers_preloaded = app.snapshot;
@@ -6715,13 +6965,19 @@ int main(int argc, char **argv) {
         app.wifi_physical_off = 1;
         wifi_physical_off(&app);
     }
-    int wifi_boot_pending = (!app.wifi_physical_off && app.ac_state);
+    int wifi_boot_pending = (!app.wifi_physical_off);
 
     app.next_power_ms = SDL_GetTicks() + BATTERY_POLL_MS;
-    Uint32 next_usb_ms = SDL_GetTicks() + USB_POLL_MS;
+    app.last_input_ms = SDL_GetTicks();
     Uint32 next_btn_ms = 0;
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
+        screen_update_idle(&app, now);
+        if (g_wake_signal) {
+            g_wake_signal = 0;
+            screen_wake(&app);
+            update_power_state(&app, 0);
+        }
         if (app.adjust_pending) {
             if (app.mode != MODE_READER || !app.doc) {
                 reader_adjust_discard(&app);
@@ -6742,13 +6998,15 @@ int main(int argc, char **argv) {
             request_frame(&app);
         }
         reap_children(&app);
-        if (g_power_changed) {
+        if (g_power_changed || g_net_changed) {
             g_power_changed = 0;
+            g_net_changed = 0;
             update_power_state(&app, 0);
         }
-        if (app.wifi_unplug_pending) {
-            app.wifi_unplug_pending = 0;
-            wifi_unplug_off(&app);
+        if (g_books_changed || g_import_changed) {
+            g_books_changed = 0;
+            g_import_changed = 0;
+            app.usb_pending = 1;
         }
         if (g_rfkill_changed) {
             g_rfkill_changed = 0;
@@ -6783,19 +7041,11 @@ int main(int argc, char **argv) {
             app.wifi_button_pending = 0;
             wifi_button_on(&app);
         }
-        /* En el lector no hace falta sondear USB periódicamente; al volver a
-           la biblioteca se revisa una vez (menos wakeups en reposo). */
-        if (app.mode == MODE_LIBRARY && (Sint32)(now - next_usb_ms) >= 0) {
-            next_usb_ms = now + USB_POLL_MS;
-            check_library_changes(&app);
-        }
         if (app.usb_pending && app.modal == MODAL_NONE && app.mode == MODE_LIBRARY) {
             char keep_id[65] = "";
             if (app.nfiltered > 0 && app.sel >= 0 && app.sel < app.nfiltered)
                 snprintf(keep_id, sizeof keep_id, "%s", app.books[app.filtered[app.sel]].id);
             rescan_library(&app, keep_id[0] ? keep_id : app.last_id);
-            struct stat ust;
-            if (app.wifi_up && stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
             app.usb_pending = 0;
             show_osd(&app, "Biblioteca actualizada: %d libros", app.nbooks);
             request_frame(&app);
@@ -6808,6 +7058,7 @@ int main(int argc, char **argv) {
         if ((Sint32)(now - app.next_power_ms) >= 0) {
             app.next_power_ms = now + BATTERY_POLL_MS;
             update_power_state(&app, 0);
+            app.brightness = brightness_get();
             check_battery(&app);
             /* notbook-brightness (teclas de hardware) deja su marca sin pasar
                por la app; programar el volcado periódico si hay cambios. */
@@ -6824,6 +7075,7 @@ int main(int argc, char **argv) {
                 (app.mode == MODE_READER && app.doc && app.pending_page < 0);
             if (!app.snapshot && !display_ready && content_ready) {
                 display_ready = 1;
+                app.last_input_ms = SDL_GetTicks();
                 int fd = open("/run/notbook-display-ready",
                               O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 if (fd >= 0) close(fd);
@@ -6836,8 +7088,9 @@ int main(int argc, char **argv) {
            justo antes de init_sdl). */
         if (wifi_boot_pending && display_ready) {
             wifi_boot_pending = 0;
-            if (!app.wifi_physical_off && app.ac_state)
+            if (!app.wifi_physical_off)
                 wifi_boot_connect(&app);
+            app.last_input_ms = SDL_GetTicks();
             request_frame(&app);
         }
         /* En PDF la página vecina se renderiza en un hilo worker con su
@@ -6904,7 +7157,7 @@ int main(int argc, char **argv) {
         }
 
         now = SDL_GetTicks();
-        Uint32 timeout = (app.mode == MODE_LIBRARY) ? USB_POLL_MS : BATTERY_POLL_MS;
+        Uint32 timeout = BATTERY_POLL_MS;
         if (app.osd[0]) {
             Sint32 d = (Sint32)(app.osd_until - now);
             if (d < 0) d = 0;
@@ -6939,6 +7192,15 @@ int main(int argc, char **argv) {
             app.mode == MODE_READER && app.doc &&
             app.modal == MODAL_NONE) {
             Sint32 d = (Sint32)(app.outline_at - now);
+            if (d < 0) d = 0;
+            if ((Uint32)d < timeout) timeout = (Uint32)d;
+        }
+        if (app.screen_state == 0) {
+            Sint32 d = (Sint32)(app.last_input_ms + DIM_IDLE_MS - now);
+            if (d < 0) d = 0;
+            if ((Uint32)d < timeout) timeout = (Uint32)d;
+        } else if (app.screen_state == 1) {
+            Sint32 d = (Sint32)(app.last_input_ms + BLANK_IDLE_MS - now);
             if (d < 0) d = 0;
             if ((Uint32)d < timeout) timeout = (Uint32)d;
         }
