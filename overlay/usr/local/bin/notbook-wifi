@@ -21,7 +21,7 @@ if command -v flock >/dev/null 2>&1; then
   exec 8>"$LOCK"
   flock -w 20 8 || { echo "wifi ocupado"; exit 1; }
 fi
-# Los daemonizados (wpa_supplicant, udhcpc, rsyncd, smbd) no deben heredar el
+# Los daemonizados (wpa_supplicant, udhcpc, smbd) no deben heredar el
 # fd 8: si lo heredan, mantienen el flock tomado para siempre y el próximo
 # W o S se queda esperando indefinidamente.
 
@@ -75,7 +75,6 @@ wifi_up() {
 
 wifi_down() {
   rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current
-  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   killall wpa_supplicant 2>/dev/null || true
   stop_dhcp
@@ -134,7 +133,6 @@ connect() {
   # wpa_supplicant y udhcpc reintentando en segundo plano; no matar la radio.
   PERSIST=${NOTBOOK_WIFI_PERSIST:-0}
   wifi_up || { echo "sin interfaz WiFi"; return 1; }
-  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   killall wpa_supplicant 2>/dev/null || true
   stop_dhcp
@@ -229,7 +227,6 @@ connect() {
   [ -n "$ssid" ] || ssid=$TARGET
   [ -n "$ssid" ] && printf '%s\n' "$ssid" > /run/notbook/wifi-current
   touch /run/notbook/wifi_keep "$WANTED"
-  /usr/local/bin/notbook-rsyncd start 2>/dev/null 8>&- || true
   /usr/local/bin/notbook-smbd start 2>/dev/null 8>&- || true
   echo "OK: conectado ${ssid:+a $ssid }IP $ipv4"
   return 0
@@ -239,7 +236,6 @@ disconnect() {
   # Desconecta sin bloquear la radio: queda lista para escanear o elegir
   # otra red desde W (LED parpadea como "encendida sin conexión").
   rm -f /run/notbook/wifi_keep "$WANTED" /run/notbook/wifi-current "$OFF_MARK"
-  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then

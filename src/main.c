@@ -106,6 +106,7 @@
 #define BATTERY_POLL_MS 30000
 #define DIM_IDLE_MS 60000
 #define BLANK_IDLE_MS 300000
+#define LIBRARY_SUSPEND_IDLE_MS 300000
 #define DIM_PERCENT 35
 #define LOW_BATTERY_PCT 10
 #define OSD_MS 1600
@@ -1679,10 +1680,10 @@ static pid_t spawn_detached(const char *path) {
     return pid;
 }
 
-/* Sincronización de hora sólo con AC y WiFi ya conectado; el script hace
-   lock/throttle y ntpd corre con timeout para no martillar la red. */
+/* Sincronización de hora al iniciar/conectar la WiFi, con AC o batería; el
+   script hace lock/throttle, ntpd corre con timeout y actualiza el RTC. */
 static void timesync_try(App *a) {
-    if (!a || !a->ac_state || !a->wifi_up) return;
+    if (!a || !a->wifi_up) return;
     if (spawn_detached(TIMESYNC_BIN) > 0)
         logmsg("hora: sincronización NTP en segundo plano");
 }
@@ -1692,7 +1693,9 @@ static void update_power_state(App *a, int force) {
     int old_charging = a->battery_charging, old_wifi = a->wifi_up;
     int old_ac = a->ac_state;
     char old_ip[32];
+    int had_ip;
     snprintf(old_ip, sizeof old_ip, "%s", a->net_ip);
+    had_ip = old_ip[0] != 0;
     int mains = ac_is_online();
     battery_read(a);
     refresh_wifi_ssid(a);
@@ -1713,8 +1716,11 @@ static void update_power_state(App *a, int force) {
                   (old_charging != a->battery_charging) || (old_wifi != a->wifi_up) ||
                   (old_ac != a->ac_state) || strcmp(old_ip, a->net_ip) != 0;
     if (force || changed) a->need_redraw = 1;
-    /* Recién enchufada con WiFi ya activo: intentar sincronizar la hora. */
-    if (plugged && old_ac == 0 && a->wifi_up) timesync_try(a);
+    /* Recién enchufada o WiFi que recién obtiene IP: sincronizar la hora
+       (también en batería; el script acota intentos y actualiza el RTC). */
+    if ((plugged && old_ac == 0 && a->wifi_up) ||
+        (!had_ip && a->net_ip[0] && a->wifi_up))
+        timesync_try(a);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4133,13 +4139,31 @@ static void wifi_scan_and_show(App *a) {
         return;
     }
     a->wifi_was_active = wifi_is_active();
+    load_saved_wifi(a);
+    int was_active = a->wifi_was_active;
+    int autoconnect_ok = -1;
     a->wifi_searching = 1;
     snprintf(a->modal_title, sizeof a->modal_title, "Redes WiFi");
-    snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
+    if (!was_active && a->nsaved_wifi > 0)
+        snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y conectando…");
+    else
+        snprintf(a->modal_body, sizeof a->modal_body, "Prendiendo WiFi y buscando redes…");
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
     present_current(a, 1);
+
+    /* Si la WiFi estaba apagada (W para prenderla), intentar primero las
+       redes guardadas; luego escanear para permitir desconectar/elegir otra. */
+    if (!was_active && a->nsaved_wifi > 0) {
+        setenv("NOTBOOK_WIFI_PERSIST", "1", 1);
+        int cst = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
+        unsetenv("NOTBOOK_WIFI_PERSIST");
+        if (cst != -1 && WIFEXITED(cst) && WEXITSTATUS(cst) == 0)
+            autoconnect_ok = 0;
+        snprintf(a->modal_body, sizeof a->modal_body, "Buscando redes…");
+        if (a->modal == MODAL_SYNC) present_current(a, 1);
+    }
 
     char cmd[256];
     snprintf(cmd, sizeof cmd, "%s scan > %s/wifi-scan.txt 2>/dev/null", WIFI_BIN, RUN_DIR);
@@ -4167,6 +4191,7 @@ static void wifi_scan_and_show(App *a) {
         free(buf);
     }
     update_power_state(a, 1);
+    if (autoconnect_ok == 0) timesync_try(a);
     a->modal = MODAL_WIFI_LIST;
     a->need_redraw = 1;
 }
@@ -4206,8 +4231,8 @@ static void wifi_connect_saved(App *a) {
         char body[512];
         if (a->net_ip[0])
             snprintf(body, sizeof body,
-                     "Conectado a «%s» · IP %s\nWiFi encendido · rsync://%s:8730/books/ · SMB \\\\%s\\books",
-                     ssid, a->net_ip, a->net_ip, a->net_ip);
+                     "Conectado a «%s» · IP %s\nWiFi encendido · SMB \\\\%s\\books",
+                     ssid, a->net_ip, a->net_ip);
         else
             snprintf(body, sizeof body,
                      "Conectado a «%s». WiFi encendido (sin IP visible todavía).", ssid);
@@ -5256,8 +5281,8 @@ static void trigger_sync(App *a) {
     if (rc == 0) {
         if (a->net_ip[0])
             snprintf(a->modal_body, sizeof a->modal_body,
-                     "Biblioteca actualizada: %d libros (%+d nuevos).\nIP %s · rsync externo: rsync://%s:8730/books/",
-                     a->nbooks, added, a->net_ip, a->net_ip);
+                     "Biblioteca actualizada: %d libros (%+d nuevos).\nIP %s",
+                     a->nbooks, added, a->net_ip);
         else
             snprintf(a->modal_body, sizeof a->modal_body,
                      "Biblioteca actualizada: %d libros (%+d nuevos).", a->nbooks, added);
@@ -5289,6 +5314,10 @@ static void suspend_now(App *a, const char *reason) {
         snprintf(a->modal_title, sizeof a->modal_title, "Suspender");
         snprintf(a->modal_body, sizeof a->modal_body,
                  "Se guarda el estado y se suspende el equipo…");
+    } else if (strstr(reason, "Inactividad") != NULL) {
+        snprintf(a->modal_title, sizeof a->modal_title, "Suspender");
+        snprintf(a->modal_body, sizeof a->modal_body,
+                 "%s. Guardando estado y suspendiendo…", reason);
     } else {
         snprintf(a->modal_title, sizeof a->modal_title, "Batería baja");
         snprintf(a->modal_body, sizeof a->modal_body,
@@ -5298,7 +5327,6 @@ static void suspend_now(App *a, const char *reason) {
     a->modal = MODAL_NOTICE;
     present_current(a, 1);
     if (flush_now(a) != 0) sync();
-    screen_set_state(a, 0);
     logmsg("suspendiendo: %s", reason);
     system("echo mem > /sys/power/state");
     /* al volver */
@@ -6981,7 +7009,14 @@ int main(int argc, char **argv) {
     Uint32 next_btn_ms = 0;
     while (!g_quit) {
         Uint32 now = SDL_GetTicks();
-        screen_update_idle(&app, now);
+        if (!app.suspending && app.mode == MODE_LIBRARY &&
+            app.modal == MODAL_NONE && !app.ac_state &&
+            (Sint32)(now - app.last_input_ms) >= LIBRARY_SUSPEND_IDLE_MS) {
+            suspend_now(&app, "Inactividad en biblioteca");
+            now = SDL_GetTicks();
+        } else {
+            screen_update_idle(&app, now);
+        }
         if (g_wake_signal) {
             g_wake_signal = 0;
             screen_wake(&app);

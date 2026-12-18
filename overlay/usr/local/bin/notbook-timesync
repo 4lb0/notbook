@@ -1,7 +1,9 @@
 #!/bin/sh
-# Sincroniza el reloj por NTP con BusyBox ntpd cuando la app detecta AC+WiFi.
-# Se lanza en segundo plano; no toca la radio ni el lock de WiFi, y no escribe
-# en /data (las marcas de throttle viven en /run/notbook, tmpfs).
+# Sincroniza el reloj por NTP con BusyBox ntpd cada vez que arranca/conecta
+# la WiFi (AC o batería), en segundo plano. Al tener éxito actualiza también
+# el RTC (hwclock -u -w) para que el próximo arranque no vuelva a una hora
+# vieja. No toca la radio ni el lock de WiFi y no escribe en /data (las
+# marcas de throttle viven en /run/notbook, tmpfs).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 RUN=/run/notbook
 LOCK=/run/notbook-timesync.lock
@@ -22,16 +24,8 @@ fi
 up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
 case "$up" in ''|*[!0-9]*) up=0 ;; esac
 
-# Éxito reciente en este arranque: no volver a consultar por 6 h.
-if [ -r "$OK" ]; then
-  last_ok=$(cat "$OK" 2>/dev/null)
-  case "$last_ok" in ''|*[!0-9]*) last_ok=0 ;; esac
-  if [ "$up" -gt 0 ] && [ "$last_ok" -gt 0 ] && [ "$up" -ge "$last_ok" ] && \
-     [ $((up - last_ok)) -lt 21600 ]; then
-    exit 0
-  fi
-fi
-# Reintentos en próximas conexiones: al menos 120 s entre intentos.
+# Al menos 120 s entre intentos para no martillar la red en reconexiones
+# rápidas. Un nuevo inicio/conexión de WiFi pasados 120 s vuelve a intentar.
 if [ -r "$LAST" ]; then
   last_try=$(cat "$LAST" 2>/dev/null)
   case "$last_try" in ''|*[!0-9]*) last_try=0 ;; esac
@@ -52,6 +46,9 @@ fi
 if timeout 12 /usr/sbin/ntpd -n -q \
      -p 162.159.200.1 -p 162.159.200.123 -p pool.ntp.org >> "$LOG" 2>&1; then
   printf '%s\n' "$up" > "$OK" 2>/dev/null || true
+  if command -v hwclock >/dev/null 2>&1; then
+    hwclock -u -w >> "$LOG" 2>&1 || log "aviso: no pude actualizar el RTC"
+  fi
   log "ok: hora sincronizada"
 else
   log "fallo: no se pudo sincronizar la hora"

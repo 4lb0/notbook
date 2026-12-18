@@ -1,0 +1,3 @@
+# Webcam integrada HP Mini (Importek 10f1:1a0f): no usar ni autorizar el
+# dispositivo; evita que se cargue uvcvideo y su consumo en reposo.
+SUBSYSTEM=="usb", ACTION=="add", ATTR{idVendor}=="10f1", ATTR{idProduct}=="1a0f", ATTR{authorized}="0"

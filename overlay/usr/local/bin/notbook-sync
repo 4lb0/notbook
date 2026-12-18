@@ -12,7 +12,7 @@ if command -v flock >/dev/null 2>&1; then
   exec 8>"$LOCK"
   flock -w 60 8 || { echo "sync: wifi ocupado"; exit 1; }
 fi
-# Los daemonizados (wpa_supplicant, rsyncd, smbd) no deben heredar el fd 8:
+# Los daemonizados (wpa_supplicant, smbd) no deben heredar el fd 8:
 # si lo heredan, dejan el flock tomado y el próximo W/S se cuelga.
 CFG=/etc/notbook/sync.conf
 [ -r "$CFG" ] && . "$CFG"
@@ -172,7 +172,6 @@ wifi_on() {
 
 wifi_off() {
   rm -f "$WANTED" /run/notbook/wifi-current
-  /usr/local/bin/notbook-rsyncd stop 2>/dev/null || true
   /usr/local/bin/notbook-smbd stop 2>/dev/null || true
   find_iface || true
   if [ -n "$IFACE" ]; then
@@ -240,8 +239,7 @@ if [ "$WIFI_USED" = 1 ]; then
   # WiFi queda encendida y conectada también en batería (no se apaga como
   # ahorro de energía).
   touch "$WANTED" /run/notbook/wifi_keep
-  /usr/local/bin/notbook-rsyncd start 2>/dev/null 8>&- || true
   /usr/local/bin/notbook-smbd start 2>/dev/null 8>&- || true
-  log "dejo WiFi conectado (rsync/Samba externos en puerto 8730)"
+  log "dejo WiFi conectado (SMB externo en puerto 445)"
 fi
 exit "$rc"
