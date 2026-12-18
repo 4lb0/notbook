@@ -33,7 +33,8 @@ Versión actual: `notbook 0.4` (build id UTC visible en la barra lateral y en `/
 
 - **Probado en la HP Mini real:** arranque instalado sin USB, biblioteca/lector, KMSDRM con renderer `opengles2` (modo real 1024×576 escalado desde 1024×600), WiFi `b43` siempre encendida con reconexión y LED por estado, HDD `standby` con `-B 127 -S 12`, wake con lectura `O_DIRECT`, flush sin cambios sin despertar el disco, gobernador `ondemand` (99% ocioso a 800 MHz), atenuación/apagado de pantalla por inactividad, suspensión/reanudación con `success:1`, y la app ociosa con `poll()` bloqueante en ~0 jiffies.
 - **Build final desplegado en la HP Mini:** `notbook 0.4` build `261218-1631` (ver [PERFORMANCE.md](PERFORMANCE.md) para mediciones reales en batería y pendientes).
-- **Pendiente de validación física final:** mediciones de descarga de batería desenchufando AC, confirmación visual del LED, pérdida/retorno real de AP y teclado físico/tapa.
+- **Autonomía estimada (medida en la HP Mini real, build `261218-1631`):** **~2,4–2,5 h** de lectura continua con WiFi conectada y pantalla al 5% o apagada por inactividad (consumo medio ~0,80 A / ~9,5 W; 100% → 45% en ~79 min, ~0,70%/min). Con la WiFi en soft-off el consumo baja a ~8,9 W (~1 W menos). La batería actual tiene ~78% de salud (1993/2550 mAh), así que en una batería nueva la autonomía escalaría proporcionalmente (~3 h estimadas).
+- **Pendiente de validación física final:** confirmación visual del LED, pérdida/retorno real de AP, teclado físico/tapa y autonomía con PDF escaneado/JPX o transferencia WiFi activa.
 - **Backlog:** lector RSS offline y compartir artículos/libros. Las notas se quitaron del código en `9390b22` y no están presentes.
 
 El detalle de rendimiento, decisiones de HDD y validación real está en [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
