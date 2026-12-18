@@ -1232,13 +1232,11 @@ Stabilization/splash changes add no periodic idle work; the only new boot cost i
 
 Final build: **`notbook 0.4` (`261218-1531`)**, built, deployed and booted on the real HP Mini (rootfs `eb399ee6…`, initramfs `b9254cb5…`, ISO `out/notbook-x86-20261218.iso`). The previous system was backed up to `/data/.notbook-backup-261218-1341` without touching `/data`.
 
-## Scope and battery-measurement limitation
+## Scope and battery measurement
 
-The HP Mini was inspected and measured over SSH on real hardware (Atom N270, 2 GB RAM, ST9160314AS HDD, BCM4312, 945GM, Alpine `linux/386`). **The unit stayed on AC power throughout this session**: AC unplugging was requested for battery-discharge measurements and the user answered it was not possible at that time. Therefore:
+The HP Mini was inspected and measured over SSH on real hardware (Atom N270, 2 GB RAM, ST9160314AS HDD, BCM4312, 945GM, Alpine `linux/386`). The baseline for CPU/display/audio/Wi-Fi proxies was taken with build `261218-1341` on AC. The final build `261218-1531` was also measured on AC for consumption proxies; **the user then unplugged the unit** and real battery discharge was measured for ~17 min on the final build (Wi-Fi always on). Baseline discharge on the old build could not be measured because the unit was only unplugged after the final build was deployed; therefore there is **real “after” discharge** and an **AC-measured proxy baseline**, with no “before” discharge number.
 
-- **No battery-discharge (mAh/Wh, W, runtime) before/after numbers were measured** in this iteration; no runtime improvement percentage is claimed from thin air.
-- Real-hardware proxies that drive consumption were measured: CPU frequency residency, CPU ticks/idleness, context switches, C-states, disk I/O (`/proc/diskstats`), network traffic (`/proc/net/dev`), LED state/triggers, backlight/`bl_power`, loaded modules/IRQs, Wi-Fi link state, and a real suspend/resume test with `rtcwake`.
-- The battery only exposes `charge_now`/`charge_full`/`voltage_now` (`charge_full=1,993,000 µAh`, `voltage_now≈12.51 V`; no readable `power_now`/`current_now`). Pending method: sample every 60 s in each reproducible scenario and compute `ΔW = (Δcharge_now [µAh] / 3.6e6) * voltage [V] / Δt [h]` (or use the 24.9 Wh usable capacity).
+Battery method: `BAT1` exposes only `charge_now`/`charge_full`/`voltage_now` (`charge_full=1,993,000 µAh`, `charge_full_design=2,550,000 µAh`, no readable `power_now`/`current_now`), quantized at ~1 mAh; the gauge also stays at 100%/full-charge for the first ~8 min and then updates. Samples were taken every 10 s; `I = -Δcharge_now / Δt`, `P = I * mean_voltage` (charge in µAh, voltage in V, time in hours).
 
 ## Hardware and baseline (build `261218-1341`, AC)
 
@@ -1296,6 +1294,24 @@ Additional functional tests on the real unit:
 - **Keyboard and screen:** with a virtual `uinput` keyboard (picked up by the app after restart), `→` advanced page 74 → 75; after 60 s the screen dimmed to 5% and a later `→` only woke the screen (page stayed 75, brightness 597,656); destroying the `uinput` device left the app at 0 ticks/5 s (HUP fix works).
 - **Backlight blanking:** idle off verified (`bl_power=4`, log `pantalla: apagada por inactividad`); wake via `SIGUSR1`/key restores `bl_power=0` and the user brightness.
 
+## Real battery-discharge measurement (build `261218-1531`)
+
+The unit was unplugged at uptime `517.27 s` (`AC0/online=0`, `BAT1 status=Discharging`), with the app open on an EPUB (page 75), Wi-Fi connected (`192.168.1.121`, `wpa_supplicant` + `udhcpc` alive), LED `connected`, and disk in `standby`/APM 127 throughout. The display went through its natural phases: 15% (60 s) → dimmed 5% (4 min) → off `bl_power=4`; it was then held on at 15% with `SIGUSR1` every 10 s (~2.3 min) and allowed to dim back to 5% (~1.8 min). Every sample showed `wifi=connected`, `ip=192.168.1.121`, `disk=standby`, LED `state=connected`/`trigger none`/`brightness=255`; no network process dropped and there was no disk I/O.
+
+| Measured phase (uptime) | Window | `Δcharge` | Mean current | Mean voltage | Mean power | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| Screen off (`bl_power=4`, saved 5%) | 1017.8–1147.8 s (130.0 s) | 29.0 mAh | **0.803 A** | 11.997 V | **9.64 W** | 94→93% |
+| Screen on 15% (`brightness=597656`) | 1157.8–1298.5 s (140.6 s) | 32.0 mAh | **0.819 A** | 11.972 V | **9.81 W** | 93→91% |
+| Screen dimmed 5% (`brightness=199218`) | 1429.2–1539.5 s (110.3 s) | 24.0 mAh | **0.784 A** | 11.900 V | **9.33 W** | ended at 89% |
+| Mixed post-gauge average | 1017.8–1539.5 s (521.7 s) | 116.0 mAh | **0.800 A** | 11.961 V | **9.57 W** | ~0.7–0.8%/min; 100→89% in ~17 min since unplug |
+
+Interpretation:
+
+- **Measured reader usage with Wi-Fi connected and HDD asleep: ~0.80 A / ~9.6 W** at the battery. With `charge_full=1,993,000 µAh` (~23.9 Wh at 12 V), estimated runtime at this rate is **~2.5 h** (100%→0%), consistent with the observed 100→89% in ~17 min; design capacity is 2,550,000 µAh (current health ~78%).
+- Gauge quantization (~1 mAh per sample, ~±0.4 W over 2 min windows) **cannot statistically separate** the ~0.2 W difference among 15% screen on, 5% dimmed and off; the user's saved brightness (15%) is already very low and the backlight is small compared to the platform. Display savings are larger at high brightness (≥50%); the `bl_power=4` mechanism itself is verified working.
+- The test confirms the central requirement: **on battery Wi-Fi stayed enabled and operational, LED stayed `connected`, and the disk stayed in `standby`**, with no automatic radio shutdown or disconnects.
+- Scanned/JPX PDF and active Wi-Fi transfer scenarios were not measured on battery; page turns/renders are transient (already timed in earlier iterations) and add no continuous idle load.
+
 ## LED state mapping (HP Mini 110-1000)
 
 Verified hardware: a single LED class device `/sys/class/leds/b43-phy0::radio` (`max_brightness=255`), bi-color; the HP manual documents **blue = wireless device on, amber = all wireless devices off**. The driver exposes neither an independent dark/off state nor a timer blink trigger (available triggers: `phy0radio/phy0assoc/phy0rx/phy0tx/rfkill0`). Literal “disabled = LED off” and “connected = steady amber” cannot both be represented distinctly, so the closest reliable behavior was implemented, preserving the connected indication the user said already worked:
@@ -1317,7 +1333,7 @@ Verified hardware: a single LED class device `/sys/class/leds/b43-phy0::radio` (
 
 ## Regressions, trade-offs and pending work
 
-- **No battery/W numbers:** blocked by inability to unplug AC in this session; still pending: run the 8 scenarios on battery and record `Δcharge_now`/`voltage_now` (plus `hdparm -C`/`diskstats`, LED, `bl_power`) before/after. Runtime improvement is qualitative, backed by measured proxies (CPU residency 57%→0.2% at 1.6 GHz, audio off, screen dimmed/off, zero daemon wakeups/disk I/O in idle), not a measured battery percentage.
+- **Battery:** final-build real discharge was measured (~0.80 A / ~9.6 W, ~2.5 h estimated reading with Wi-Fi on and HDD asleep, screen 5–15% or off). **The “before” discharge baseline is still missing** (the unit was unplugged only after the final build was deployed), so no measured before/after percentage exists; the improvement is supported by measured proxies (CPU residency at 1.6 GHz 57%→0.23%, audio off, zero daemon wakeups/disk I/O in idle). Repeating discharge with the previous rootfs is pending if an exact before/after figure is needed. Scanned/JPX PDF and active Wi-Fi transfer on battery were not measured.
 - **LED:** visual color was not confirmed with the user (“no toques nada de eso, ya funciona”); sysfs mapping/transitions were verified. If steady amber is required for connected, the hardware forces choosing another distinguishable state for disabled (no independent dark state).
 - **Real AP loss/restore:** emulated with `wlan0 down/up`; physically cutting/restoring the AP remains to be tested (including DHCP renewal).
 - **Physical lid:** suspend tested via RTC alarm + `notbook-power suspend`; physical lid close/open remains to confirm app screen wake (`SIGUSR1` path already tested).

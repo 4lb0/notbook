@@ -1375,13 +1375,11 @@ Los cambios de estabilización/splash no agregan trabajo periódico en reposo; e
 
 Build final: **`notbook 0.4` (`261218-1531`)**, desplegado y arrancado en la HP Mini real; rootfs `eb399ee6…`, initramfs `b9254cb5…` (ISO `out/notbook-x86-20261218.iso`). Backup del sistema anterior en `/data/.notbook-backup-261218-1341` (no toca `/data`).
 
-## Alcance y limitación de medición de batería
+## Alcance y medición de batería
 
-La HP Mini se inspeccionó y midió **por SSH en hardware real** (Atom N270, 2 GB, ST9160314AS, BCM4312, 945GM, Alpine `linux/386`). En esta sesión el equipo permaneció **enchufado a AC**: se pidió desenchufar para medir descarga de batería y el usuario respondió que no era posible en ese momento. Por lo tanto:
+La HP Mini se inspeccionó y midió **por SSH en hardware real** (Atom N270, 2 GB, ST9160314AS, BCM4312, 945GM, Alpine `linux/386`). El baseline de CPU/pantalla/audio/WiFi se tomó con el build `261218-1341` enchufado a AC. El build final `261218-1531` también se midió con AC para los proxies de consumo; **después el usuario desenchufó el equipo** y se midió descarga real de batería en batería durante ~17 min con el build final (WiFi siempre encendida). No se pudo medir el baseline de descarga con el build viejo porque el equipo sólo se desenchufó después de desplegar el build final; por eso hay **descarga real “después”** y un **baseline de proxies medido con AC**, sin números de descarga “antes”.
 
-- **No hay mediciones de descarga de batería (mAh/Wh, W, duración) antes/después** en esta iteración; no se inventan números de autonomía.
-- Sí se midieron en hardware real los proxies que determinan el consumo: residencia de frecuencia CPU, ticks de CPU u ociosidad, cambios de contexto, residencia C-states, I/O de disco (`/proc/diskstats`), tráfico de red (`/proc/net/dev`), estado de LED/triggers, brillo/`bl_power`, estado de módulos/IRQ, estado de enlace WiFi, y una prueba real de suspensión/reanudación con `rtcwake`.
-- La batería expone sólo `charge_now`/`charge_full`/`voltage_now` (`charge_full=1.993.000 µAh`, `voltage_now≈12.51 V`; no hay `power_now`/`current_now` legibles). El método pendiente es: `ΔW = (Δcharge_now [µAh] / 3.6e6) * voltaje [V] / Δt [h]` (o capacidad nominal 24,9 Wh) muestreando cada 60 s con escenarios reproducibles.
+Método de batería usado: `BAT1` expone sólo `charge_now`/`charge_full`/`voltage_now` (`charge_full=1.993.000 µAh`, `charge_full_design=2.550.000 µAh`, sin `power_now`/`current_now` legibles), con cuantización de ~1 mAh; el gauge además mantiene 100%/carga llena durante los primeros ~8 min y luego actualiza. Se muestreó cada 10 s y se calculó `I = -Δcharge_now / Δt`, `P = I * voltaje_medio`, con `charge_now` en µAh, `voltaje` en V y `Δt` en horas.
 
 ## Hardware y estado inicial (baseline, build `261218-1341`, AC)
 
@@ -1439,6 +1437,24 @@ Pruebas funcionales reales adicionales:
 - **Teclado y pantalla:** con teclado virtual `uinput` (la app reabrió el dispositivo tras reinicio) una tecla `→` pasó página 74 → 75; tras 60 s la pantalla atenuó a 5% y una tecla `→` posterior sólo despertó la pantalla (página 75 sin cambio, brillo 597.656) y al destruir el `uinput` la app quedó en 0 ticks/5 s (fix de HUP funcionando).
 - **Suspensión con `bl_power`:** apagado por inactividad verificado (`bl_power=4`, log `pantalla: apagada por inactividad`) y wake por `SIGUSR1`/tecla restaura `bl_power=0` y brillo del usuario.
 
+## Medición real de descarga en batería (build `261218-1531`)
+
+El equipo se desenchufó a uptime `517,27 s` (`AC0/online=0`, `BAT1 status=Discharging`), con la app abierta en un EPUB (página 75), WiFi conectado (`192.168.1.121`, `wpa_supplicant` + `udhcpc` vivos), LED en `connected` y disco en `standby`/APM 127 durante toda la prueba. La pantalla pasó por las fases naturales: 15% (60 s) → atenuada 5% (4 min) → apagada `bl_power=4`; luego se forzó pantalla encendida 15% con `SIGUSR1` cada 10 s (~2,3 min) y se dejó atenuar de nuevo a 5% (~1,8 min). En todos los muestreos: `wifi=connected`, `ip=192.168.1.121`, `disk=standby`, LED `state=connected`/`trigger none`/`brightness=255`; ningún proceso de red se cayó ni hubo I/O de disco.
+
+| Fase medida (uptime) | Ventana | `Δcharge` | Corriente media | Voltaje medio | Potencia media | Notas |
+|---|---:|---:|---:|---:|---:|---|
+| Pantalla apagada (`bl_power=4`, 5% guardado) | 1017,8–1147,8 s (130,0 s) | 29,0 mAh | **0,803 A** | 11,997 V | **9,64 W** | 94→93% |
+| Pantalla encendida 15% (`brightness=597656`) | 1157,8–1298,5 s (140,6 s) | 32,0 mAh | **0,819 A** | 11,972 V | **9,81 W** | 93→91% |
+| Pantalla atenuada 5% (`brightness=199218`) | 1429,2–1539,5 s (110,3 s) | 24,0 mAh | **0,784 A** | 11,900 V | **9,33 W** | 89% final |
+| Promedio mixto post-gauge | 1017,8–1539,5 s (521,7 s) | 116,0 mAh | **0,800 A** | 11,961 V | **9,57 W** | ~0,7–0,8%/min; 100→89% en ~17 min desde desenchufe |
+
+Lecturas e interpretación:
+
+- **Consumo real medido en uso de lector con WiFi conectada y disco dormido: ~0,80 A / ~9,6 W** a nivel de batería. Con `charge_full=1.993.000 µAh` (~23,9 Wh a 12 V) la autonomía estimada a este ritmo es **~2,5 h** (100%→0%), coherente con la caída observada de 100→89% en ~17 min; el diseño nominal es 2.550.000 µAh (salud actual ~78%).
+- La cuantización del gauge (~1 mAh por muestra, ~±0,4 W en ventanas de 2 min) **no permite separar con significancia estadística** la diferencia de ~0,2 W entre pantalla encendida al 15%, atenuada al 5% y apagada; el brillo guardado por el usuario (15%) ya es muy bajo y el backlight pesa poco frente al resto de la plataforma. El ahorro de pantalla será mayor con brillos altos (≥50%); el mecanismo `bl_power=4` está verificado y funcionando.
+- La prueba confirma el requisito central: **en batería la WiFi siguió encendida y operativa, el LED permaneció en `connected` y el disco quedó en `standby`**, sin apagado automático de radio ni desconexiones.
+- No se midieron en batería los escenarios de PDF escaneado/JPX ni transferencia WiFi activa; los cambios de página y renders son transitorios (ya medidos en CPU/tiempo en iteraciones previas) y no hay consumo continuo adicional en reposo.
+
 ## Mapeo del LED (HP Mini 110-1000)
 
 Hardware verificado: hay un solo LED de clase `/sys/class/leds/b43-phy0::radio` (`max_brightness=255`), bicolor: el manual de HP indica **azul = dispositivo wireless encendido, ámbar = todos los dispositivos wireless apagados**. El driver no expone un estado apagado/oscuro independiente ni un trigger de parpadeo por temporizador (los triggers disponibles son `phy0radio/phy0assoc/phy0rx/phy0tx/rfkill0`). Por eso no se puede cumplir literalmente “apagado = LED apagado” ni “conectado = ámbar fijo” sin volver indistinguibles conectado y apagado; se implementó el comportamiento más cercano y se preservó el estado conectado que el usuario indicó que ya funcionaba:
@@ -1460,7 +1476,7 @@ Hardware verificado: hay un solo LED de clase `/sys/class/leds/b43-phy0::radio` 
 
 ## Regresiones, compromisos y pendientes
 
-- **Sin métricas de batería/W:** bloqueadas por no poder desenchufar AC en esta sesión; queda pendiente correr los 8 escenarios sobre batería y registrar `Δcharge_now`/`voltage_now` (y `hdparm -C`/`diskstats` + LED + `bl_power`) antes/después. La mejora de autonomía es cualitativa y respaldada por los proxies medidos (residencia CPU 57%→0,2% a 1,6 GHz, audio off, pantalla apagada/atenuada, sin I/O de disco ni wakeups de daemons en reposo), no un porcentaje medido de batería.
+- **Batería:** se midió descarga real del build final (~0,80 A / ~9,6 W, ~2,5 h estimadas en lector con WiFi y disco dormido, pantalla 5–15% o apagada). **Falta el baseline de descarga “antes”** (el equipo se desenchufó recién después de desplegar el build final), por lo que no hay porcentaje medido antes/después; la mejora se respalda con los proxies medidos (residencia CPU a 1,6 GHz 57%→0,23%, audio off, sin wakeups de daemons/I/O de disco) y queda pendiente repetir la descarga con el rootfs anterior si se quiere el número exacto. Tampoco se midieron PDF escaneado/JPX ni transferencia WiFi activa en batería.
 - **LED:** no se pudo confirmar visualmente el color con el usuario (“no toques nada de eso, ya funciona”); el mapeo sysfs y las transiciones sí se verificaron. Si se prefiere ámbar fijo para conectada, el hardware obliga a elegir otro estado distinguible para apagada (no hay oscuro independiente).
 - **AP real caído/restaurado:** se simuló con `wlan0 down/up`; falta cortar el AP físico y verificar reconexión y DHCP.
 - **Tapa física:** la suspensión se probó con alarma RTC + `notbook-power suspend`; falta cerrar/abrir la tapa físicamente y confirmar que la app despierta pantalla (código `SIGUSR1` ya probado).
