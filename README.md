@@ -32,9 +32,10 @@ Lector:
 Versión actual: `notbook 0.4` (build id UTC visible en la barra lateral y en `/var/log/notbook.log`). La ISO debug/desarrollo se identifica como `notbook 0.4d`.
 
 - **Probado en la HP Mini real:** arranque instalado sin USB, biblioteca/lector, KMSDRM con renderer `opengles2` (modo real 1024×576 escalado desde 1024×600), WiFi `b43` siempre encendida con reconexión y LED por estado, HDD `standby` con `-B 127 -S 12`, wake con lectura `O_DIRECT`, flush sin cambios sin despertar el disco, gobernador `ondemand` (99% ocioso a 800 MHz), atenuación/apagado de pantalla por inactividad, suspensión/reanudación con `success:1`, y la app ociosa con `poll()` bloqueante en ~0 jiffies.
-- **Build final desplegado en la HP Mini:** `notbook 0.4` build `261218-1631` (ver [PERFORMANCE.md](PERFORMANCE.md) para mediciones reales en batería y pendientes).
+- **Build final desplegado en la HP Mini:** `notbook 0.4` build `261218-2110` (ver [PERFORMANCE.md](PERFORMANCE.md) para mediciones reales en batería y pendientes).
 - **Autonomía estimada (medida en la HP Mini real, build `261218-1631`):** **~2,4–2,5 h** de lectura continua con WiFi conectada y pantalla al 5% o apagada por inactividad (consumo medio ~0,80 A / ~9,5 W; 100% → 45% en ~79 min, ~0,70%/min). Con la WiFi en soft-off el consumo baja a ~8,9 W (~1 W menos). La batería actual tiene ~78% de salud (1993/2550 mAh), así que en una batería nueva la autonomía escalaría proporcionalmente (~3 h estimadas).
-- **Pendiente de validación física final:** confirmación visual del LED, pérdida/retorno real de AP, teclado físico/tapa y autonomía con PDF escaneado/JPX o transferencia WiFi activa.
+- **Servidor web local:** con la WiFi activa, abrí `http://192.168.1.121/` desde la red local para subir `.epub`/`.pdf`, renombrar, borrar o descargar libros (más liviano que SMB; probado en la HP Mini).
+- **Pendiente de validación física final:** confirmación visual del LED, pérdida/retorno real de AP, teclado físico/tapa, suspensión automática en biblioteca sobre batería y autonomía con PDF escaneado/JPX o transferencia WiFi activa.
 - **Backlog:** lector RSS offline y compartir artículos/libros. Las notas se quitaron del código en `9390b22` y no están presentes.
 
 El detalle de rendimiento, decisiones de HDD y validación real está en [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
@@ -84,7 +85,7 @@ En la netbook todo se maneja por teclado, sin mouse ni cursor. Atajos principale
 | Lector PDF | `Z`; con zoom `↑`/`↓` | Ciclar zoom 100–200%; scroll vertical de la página |
 | Lector | `Esc`, `,`/`.`, `L`, `T`, `G`, `C`, `W`, `H`, `Q` | Biblioteca, tamaño de texto, interlineado, tema, ir a página, capítulos, WiFi, reloj, apagar |
 | Diálogos | `W` | Elegir red, guardar contraseña visible, **Borrar red guardada** o **Apagar WiFi** |
-| Diálogos | `G` / `C` / `Q` | Ir a página / capítulos / confirmar apagado (`S` suspende) |
+| Diálogos | `G` / `C` / `Q` | Ir a página / capítulos / confirmar apagado (`Enter` apaga, `R` reinicia, `S` suspende) |
 
 Prueba rápida del entorno de desarrollo sin netbook:
 

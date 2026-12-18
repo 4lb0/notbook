@@ -1377,3 +1377,29 @@ Verified hardware: a single LED class device `/sys/class/leds/b43-phy0::radio` (
 - **Physical lid:** suspend tested via RTC alarm + `notbook-power suspend`; physical lid close/open remains to confirm app screen wake (`SIGUSR1` path already tested).
 - **UX trade-offs:** screen dims to 5% at 60 s (current brightness setting 15%) and blanks at 5 min; any key only wakes. Constants `DIM_IDLE_MS`/`BLANK_IDLE_MS`/`DIM_PERCENT` in `src/main.c` are tunable. Battery boot and HDD spindown with Wi-Fi always on could not be physically tested on battery; disk policy is unchanged (`-B 127 -S 12` on battery) and Wi-Fi does not touch `/data`.
 - **Build:** app/wifiled compile clean with `-Wall`; `make iso` only emits the expected `update-extlinux.conf` initramfs warnings.
+
+---
+
+# Iteration 0.8 — local web server, cleanup, clock, W and reboot (build `261218-2110`)
+
+Final build deployed and tested on the real HP Mini: **`notbook 0.4` (`261218-2110`)** (`out/notbook-x86-20261218.iso`). Wi-Fi and LED behavior was not changed in this iteration (same as 0.7).
+
+## Changes
+
+- **Webcam removed:** `notbook-webcam.conf` blacklists `uvcvideo`, `uvc` and `videodev`; udev rule `98-notbook-webcam.rules` sets `authorized=0` for USB `10f1:1a0f` (Webcam-101). Verified after boot: no `uvc*`/`videodev` modules and the USB device has `auth=0`.
+- **`rsyncd` removed from the netbook:** deleted `/usr/local/bin/notbook-rsyncd`, `/etc/notbook/rsyncd.conf` and its calls in `notbook-wifi`/`notbook-sync`/UI. SMB (`smbd`) remains; the `rsync` client used by `notbook-sync` against the host is unchanged.
+- **Clock on every Wi-Fi start + RTC:** `timesync_try` no longer requires AC; it runs on Wi-Fi start/connect (boot, `W`, physical button, saved connection, IP gain via netlink, AC plug). `notbook-timesync` keeps a 120 s throttle and runs `hwclock -u -w` after success. Verified across two boots: system `date` and `hwclock -r` match; the RTC no longer stays ~4 h 48 min behind.
+- **`W` when Wi-Fi is off:** `wifi_scan_and_show` detects an inactive radio, first tries saved networks (`NOTBOOK_WIFI_PERSIST=1 notbook-wifi connect`), then scans/opens the list to Disconnect, select another network, delete saved ones or Power off Wi-Fi; on success it triggers NTP. Verified on hardware with a `uinput` virtual keyboard: `state=disabled` → `W` → `state=connected`, IP `192.168.1.121`, LED 255, `wpa_supplicant`+`udhcpc` alive; `Esc` closes the list. (The previous lockout test failed because `uinput` was not loaded and the helper mapped Q/R wrongly, not an app bug.)
+- **`R` in the `Q` dialog:** modal is now “¿Apagar o reiniciar notbook?” with `Enter=Apagar`, `R=Reiniciar`, `S=Suspender`, `Esc=Cancelar`; `do_power_action()` saves progress, cancels the PDF helper, flushes and execs `reboot`/`poweroff`. Verified with `uinput`: `Q`+`R` rebooted the HP Mini; it came back with uptime 0, build `2110`, Wi-Fi IP, correct system clock and RTC.
+- **Library auto-suspend:** in `MODE_LIBRARY`, no modal, on battery (`!ac_state`), after 300 s without input it calls `suspend_now("Inactividad en biblioteca")` (notice “Suspender”, flush, `mem`); not applied in the reader. **Physical battery unplug test still pending** (unit was plugged in and charging during this session); `suspend_now`/`rtcwake` was already validated (`success:1`).
+- **Deeper display off investigated (not implemented):** `card0-LVDS-1/dpms` is read-only (`0444`) and writing `fb0/blank` does not change the KMSDRM CRTC/DPMS. Powering down the CRTC would require managing SDL's DRM master or closing/reopening SDL (losing textures, slow wake) with no guaranteed measurable gain over `bl_power=4`; rejected.
+- **Local web server `notbook-web` (`src/webd.c`, default service, port 80):** form to upload multiple `.epub`/`.pdf` streaming to a hidden temp file + `fsync` + atomic `rename` + dir `fsync`, list with size, rename, delete with confirmation and download. No auth (LAN); validates basenames, extension, duplicates; tested in Docker and on the HP Mini.
+  - Real HP Mini test (Wi-Fi `b43`, AC): upload of `Designing Data-Intensive Applications…epub` (8,577,565 B) in **22.66 s = 378,598 B/s (~0.38 MB/s)**; download in **18.19 s = 471,595 B/s (~0.47 MB/s)**, byte-identical (cmp OK). Rename, list and delete reflected in `/data/books` and listing; duplicate rejected.
+  - Measured bottleneck is the `b43` Wi-Fi link (HTTP itself is light); SMB remains available for comparison, and the web server is open at `http://192.168.1.121/`.
+
+## Pending
+
+1. Test library auto-suspend on battery physically (unplug AC, library mode, idle 5 min).
+2. Formal SMB vs HTTP benchmark with the same file (HTTP measured ~0.38/0.47 MB/s); if only web is used, consider disabling `smbd` to save its three processes.
+3. Visual LED confirmation and physical AP loss/restore; physical keyboard/lid.
+4. Runtime with scanned/JPX PDF and active Wi-Fi transfer; the build `1631` battery estimate remains **~2.4–2.5 h** (Wi-Fi connected, screen 5%/off, current battery ~78% health).

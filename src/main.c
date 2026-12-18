@@ -5238,23 +5238,32 @@ static void adjust_brightness(App *a, int delta) {
 /* ------------------------------------------------------------------ */
 
 static void modal_confirm_power(App *a) {
-    snprintf(a->modal_title, sizeof a->modal_title, "¿Apagar notbook?");
-    snprintf(a->modal_body, sizeof a->modal_body, "Se guarda la página actual y se apaga el equipo.");
-    snprintf(a->modal_hint, sizeof a->modal_hint, "Enter = Apagar      S = Suspender      Esc = Cancelar");
+    snprintf(a->modal_title, sizeof a->modal_title, "¿Apagar o reiniciar notbook?");
+    snprintf(a->modal_body, sizeof a->modal_body,
+             "Se guarda la página actual y se apaga o reinicia el equipo.");
+    snprintf(a->modal_hint, sizeof a->modal_hint,
+             "Enter = Apagar   S = Suspender   R = Reiniciar   Esc = Cancelar");
     a->modal = MODAL_CONFIRM_POWER;
     a->need_redraw = 1;
 }
 
-static void do_poweroff(App *a) {
+static void do_power_action(App *a, int reboot) {
     if (a->mode == MODE_READER && a->doc) save_progress(a);
     pdf_worker_cancel(a, 1);
     if (flush_now(a) != 0) sync();
-    logmsg("apagando equipo");
+    logmsg(reboot ? "reiniciando equipo" : "apagando equipo");
     SDL_Quit();
-    execl("/sbin/poweroff", "poweroff", NULL);
-    execl("/bin/busybox", "poweroff", NULL);
+    if (reboot) {
+        execl("/sbin/reboot", "reboot", NULL);
+        execl("/bin/busybox", "reboot", NULL);
+    } else {
+        execl("/sbin/poweroff", "poweroff", NULL);
+        execl("/bin/busybox", "poweroff", NULL);
+    }
     _exit(0);
 }
+
+static void do_poweroff(App *a) { do_power_action(a, 0); }
 
 static void trigger_sync(App *a) {
     if (a->wifi_physical_off) {
@@ -6282,6 +6291,9 @@ static void handle_key(App *a, SDL_Keycode k) {
             } else if (k == SDLK_s) {
                 a->modal = MODAL_NONE;
                 suspend_now(a, "Suspensión manual");
+            } else if (k == SDLK_r) {
+                a->modal = MODAL_NONE;
+                do_power_action(a, 1);
             } else if (k == SDLK_ESCAPE || k == SDLK_n) {
                 a->modal = MODAL_NONE;
                 request_frame(a);

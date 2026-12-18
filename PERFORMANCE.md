@@ -1520,3 +1520,29 @@ Hardware verificado: hay un solo LED de clase `/sys/class/leds/b43-phy0::radio` 
 - **Tapa física:** la suspensión se probó con alarma RTC + `notbook-power suspend`; falta cerrar/abrir la tapa físicamente y confirmar que la app despierta pantalla (código `SIGUSR1` ya probado).
 - **Compromisos de UX:** pantalla atenuada a 5% a los 60 s (configuración de brillo actual 15%) y apagada a los 5 min; cualquier tecla despierta sin actuar. Constantes `DIM_IDLE_MS`/`BLANK_IDLE_MS`/`DIM_PERCENT` en `src/main.c` si se quiere ajustar. Al estar en AC no se pudo probar el arranque físico en batería ni el spindown con WiFi siempre activa, aunque el script de disco y la política no cambiaron (`-B 127 -S 12` en batería) y la WiFi no toca `/data`.
 - **Compilación:** sin warnings de `cc -Wall` en app/wifiled; `make iso` sólo emite los warnings esperados de `update-extlinux.conf` del initramfs.
+
+---
+
+# Iteración 0.8 — web local, limpieza, reloj, W y reinicio (build `261218-2110`)
+
+Build final desplegado y probado en la HP Mini real: **`notbook 0.4` (`261218-2110`)** (`out/notbook-x86-20261218.iso`). La WiFi y el LED no se modificaron en esta iteración (siguen como en `0.7`).
+
+## Cambios
+
+- **Webcam eliminada:** `notbook-webcam.conf` blacklistea `uvcvideo`, `uvc` y `videodev`; la regla udev `98-notbook-webcam.rules` deja el USB `10f1:1a0f` (Webcam-101) con `authorized=0`. Verificado tras el boot: no hay módulos `uvc*`/`videodev` y el dispositivo queda `auth=0`.
+- **`rsyncd` eliminado del netbook:** se borraron `/usr/local/bin/notbook-rsyncd`, `/etc/notbook/rsyncd.conf` y sus llamadas en `notbook-wifi`/`notbook-sync`/UI. SMB (`smbd`) sigue disponible. El cliente `rsync` de `notbook-sync` contra el host no cambió.
+- **Reloj en cada WiFi + RTC:** `timesync_try` ya no exige AC; se dispara al iniciar/conectar WiFi (arranque, `W`, botón físico, conexión guardada, obtención de IP por netlink o enchufe). `notbook-timesync` mantiene throttle de 120 s y al tener éxito ejecuta `hwclock -u -w`. Verificado en dos arranques: `date` del sistema y `hwclock -r` coinciden; el RTC dejó de quedar ~4 h 48 min atrás.
+- **`W` con WiFi apagada:** `wifi_scan_and_show` detecta radio inactiva, intenta primero las redes guardadas (`NOTBOOK_WIFI_PERSIST=1 notbook-wifi connect`) y luego escanea/abre la lista para Desconectar, elegir otra red, borrar guardadas o Apagar WiFi; si conecta dispara NTP. Probado en hardware con teclado virtual `uinput`: `state=disabled` → tecla `W` → `state=connected`, IP `192.168.1.121`, LED 255, `wpa_supplicant`+`udhcpc` activos; `Esc` cierra la lista. (La prueba anterior de bloqueo fue por olvidar `modprobe uinput` y el mapeo de teclas de la herramienta; no fue un fallo de la app.)
+- **`R` en el diálogo `Q`:** el modal ahora es “¿Apagar o reiniciar notbook?” con `Enter=Apagar`, `R=Reiniciar`, `S=Suspender`, `Esc=Cancelar`; `do_power_action()` guarda progreso, mata auxiliar PDF, hace flush y ejecuta `reboot`/`poweroff`. Probado con `uinput`: `Q`+`R` reinició la HP Mini, volvió con uptime 0, build `2110`, IP por WiFi, reloj y RTC correctos.
+- **Suspensión automática en biblioteca:** en `MODE_LIBRARY`, sin modal, en batería (`!ac_state`) y tras 300 s sin entrada se llama a `suspend_now("Inactividad en biblioteca")` (aviso “Suspender”, flush y `mem`); no aplica en el lector. **Pendiente de prueba física desenchufando AC** (la unidad estaba enchufada y cargando durante esta sesión); el camino `suspend_now` y `rtcwake` ya se había validado con `success:1`.
+- **Apagado más profundo investigado (no implementado):** `dpms` de `card0-LVDS-1` es sólo lectura (`0444`) y escribir `fb0/blank` no cambia el DPMS/CRTC de KMSDRM. Apagar el CRTC exigiría manejar el master DRM de SDL o cerrar/reabrir SDL (perder texturas y wakeups lentos), sin beneficio medible garantizado sobre `bl_power=4`; se descartó.
+- **Servidor web local `notbook-web` (`src/webd.c`, servicio default, puerto 80):** formulario para subir varios `.epub`/`.pdf` en streaming (temporal oculto + `fsync` + `rename` + `fsync` de directorio), listar con tamaño, renombrar, borrar con confirmación y descargar. Sin autenticación (red local); valida nombres sin rutas, extensión, duplicados; probado en Docker y en la HP Mini.
+  - Prueba real en HP Mini (WiFi `b43`, AC): subida de `Designing Data-Intensive Applications…epub` (8.577.565 B) en **22,66 s = 378.598 B/s (~0,38 MB/s)**; descarga del mismo archivo en **18,19 s = 471.595 B/s (~0,47 MB/s)**, byte a byte idéntica (`sha`/cmp OK). Renombrar, listar y borrar se reflejaron en `/data/books` y en el listado; duplicado rechazado.
+  - El cuello de botella medido es el enlace WiFi `b43` (el HTTP es liviano); SMB sigue activo para comparar, pero el servidor web queda abierto en `http://192.168.1.121/`.
+
+## Pendientes
+
+1. Probar en batería la suspensión automática a los 5 min en biblioteca (desenchufar AC, modo biblioteca, sin teclas).
+2. Comparación formal de velocidad SMB vs HTTP con el mismo archivo (medido HTTP ~0,38/0,47 MB/s); si se usa sólo web, evaluar apagar `smbd` para ahorrar sus tres procesos.
+3. Confirmación visual del LED y AP caído/restaurado físico; teclado físico/tapa.
+4. Autonomía con PDF escaneado/JPX y transferencia WiFi activa; la estimación de autonomía del build `1631` sigue siendo **~2,4–2,5 h** (WiFi conectada, pantalla 5%/apagada, batería actual ~78% de salud).
