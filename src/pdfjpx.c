@@ -15,6 +15,7 @@
 #include "pdfjpx.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,10 +72,18 @@ static int jpx_choose_reduce(int iw, int ih, int tw, int th) {
     return red;
 }
 
+static void jpx_opj_cleanup(opj_image_t *img, opj_stream_t *st,
+                            opj_codec_t *codec) {
+    if (st) opj_stream_destroy(st);
+    if (codec) opj_destroy_codec(codec);
+    if (img) opj_image_destroy(img);
+}
+
 static fz_pixmap *jpx_decode_reduced(fz_context *ctx, const unsigned char *data,
                                      size_t size, fz_colorspace *cs, int reduce,
                                      int *out_reduce) {
     if (!data || size < 2 || reduce <= 0) return NULL;
+    if (cs && fz_colorspace_is_indexed(ctx, cs)) return NULL;
     int ncs = cs ? fz_colorspace_n(ctx, cs) : 0;
     if (ncs != 1 && ncs != 3) return NULL;
     OPJ_CODEC_FORMAT format = (data[0] == 0xFF && data[1] == 0x4F)
@@ -107,56 +116,74 @@ static fz_pixmap *jpx_decode_reduced(fz_context *ctx, const unsigned char *data,
     opj_stream_set_user_data(st, &ms, NULL);
     opj_stream_set_user_data_length(st, (OPJ_UINT64)size);
     opj_image_t *img = NULL;
-    fz_pixmap *pix = NULL;
-    int ok = 0;
-    if (!opj_read_header(st, codec, &img) || !img) goto out;
-    if ((int)img->numcomps != ncs) goto out;
-    if (img->color_space != OPJ_CLRSPC_UNKNOWN &&
-        img->color_space != OPJ_CLRSPC_UNSPECIFIED &&
-        img->color_space != OPJ_CLRSPC_SRGB &&
-        img->color_space != OPJ_CLRSPC_GRAY)
-        goto out;
-    if (img->x0 != 0 || img->y0 != 0) goto out;
+    if (!opj_read_header(st, codec, &img) || !img) {
+        jpx_opj_cleanup(img, st, codec);
+        return NULL;
+    }
+    if ((int)img->numcomps != ncs ||
+        (img->color_space != OPJ_CLRSPC_UNKNOWN &&
+         img->color_space != OPJ_CLRSPC_UNSPECIFIED &&
+         img->color_space != OPJ_CLRSPC_SRGB &&
+         img->color_space != OPJ_CLRSPC_GRAY) ||
+        img->x0 != 0 || img->y0 != 0) {
+        jpx_opj_cleanup(img, st, codec);
+        return NULL;
+    }
     opj_image_comp_t *c0 = &img->comps[0];
-    if (c0->dx != 1 || c0->dy != 1 || c0->prec != 8 || c0->sgnd) goto out;
-    if (c0->w == 0 || c0->h == 0 || c0->x0 != 0 || c0->y0 != 0) goto out;
-    if ((size_t)c0->w * (size_t)c0->h > 16u * 1024u * 1024u) goto out;
+    if (c0->dx != 1 || c0->dy != 1 || c0->prec != 8 || c0->sgnd ||
+        c0->w == 0 || c0->h == 0 || c0->x0 != 0 || c0->y0 != 0 ||
+        c0->w > 16384 || c0->h > 16384 ||
+        (uint64_t)c0->w * (uint64_t)c0->h > 16u * 1024u * 1024u) {
+        jpx_opj_cleanup(img, st, codec);
+        return NULL;
+    }
     for (int i = 1; i < (int)img->numcomps; i++) {
         opj_image_comp_t *c = &img->comps[i];
         if (c->dx != 1 || c->dy != 1 || c->prec != 8 || c->sgnd ||
-            c->w != c0->w || c->h != c0->h || c->x0 != 0 || c->y0 != 0)
-            goto out;
+            c->w != c0->w || c->h != c0->h || c->x0 != 0 || c->y0 != 0) {
+            jpx_opj_cleanup(img, st, codec);
+            return NULL;
+        }
     }
-    if (!opj_decode(codec, st, img)) goto out;
+    if (!opj_decode(codec, st, img)) {
+        jpx_opj_cleanup(img, st, codec);
+        return NULL;
+    }
     int w = (int)c0->w, h = (int)c0->h;
-    for (int i = 0; i < (int)img->numcomps; i++)
-        if (!img->comps[i].data) goto out;
+    for (int i = 0; i < (int)img->numcomps; i++) {
+        if (!img->comps[i].data) {
+            jpx_opj_cleanup(img, st, codec);
+            return NULL;
+        }
+    }
     fz_colorspace *use_cs = cs;
     if (!use_cs)
         use_cs = (ncs == 1) ? fz_device_gray(ctx) : fz_device_rgb(ctx);
-    pix = fz_new_pixmap(ctx, use_cs, w, h, NULL, 0);
-    unsigned char *dst = pix->samples;
-    size_t stride = (size_t)pix->stride;
-    for (int y = 0; y < h; y++) {
-        unsigned char *row = dst + (size_t)y * stride;
-        for (int x = 0; x < w; x++) {
-            for (int c = 0; c < ncs; c++) {
-                int v = img->comps[c].data[(size_t)y * (size_t)w + (size_t)x];
-                if (v < 0) v = 0;
-                if (v > 255) v = 255;
-                row[x * ncs + c] = (unsigned char)v;
+    fz_pixmap *pix = NULL;
+    fz_try(ctx) {
+        pix = fz_new_pixmap(ctx, use_cs, w, h, NULL, 0);
+        unsigned char *dst = pix->samples;
+        size_t stride = (size_t)pix->stride;
+        for (int y = 0; y < h; y++) {
+            unsigned char *row = dst + (size_t)y * stride;
+            for (int x = 0; x < w; x++) {
+                for (int c = 0; c < ncs; c++) {
+                    int v = img->comps[c].data[(size_t)y * (size_t)w + (size_t)x];
+                    if (v < 0) v = 0;
+                    if (v > 255) v = 255;
+                    row[x * ncs + c] = (unsigned char)v;
+                }
             }
         }
-    }
-    if (out_reduce) *out_reduce = reduce;
-    ok = 1;
-out:
-    if (img) opj_image_destroy(img);
-    if (st) opj_stream_destroy(st);
-    opj_destroy_codec(codec);
-    if (!ok && pix) {
-        fz_drop_pixmap(ctx, pix);
-        pix = NULL;
+        if (out_reduce) *out_reduce = reduce;
+    } fz_always(ctx) {
+        jpx_opj_cleanup(img, st, codec);
+    } fz_catch(ctx) {
+        if (pix) {
+            fz_drop_pixmap(ctx, pix);
+            pix = NULL;
+        }
+        fz_rethrow(ctx);
     }
     return pix;
 }
@@ -240,6 +267,13 @@ static fz_pixmap *jpx_make_mask_pixmap(fz_context *ctx, PdfJpxCache *cache,
             mp = fz_get_pixmap_from_image(ctx, mask, NULL, NULL, NULL, NULL);
         }
         if (!mp) return NULL;
+    }
+    /* Las máscaras provenientes de MuPDF pueden no traer colorspace (sólo
+       n=1); si lo traen debe ser gris. */
+    if (mp->n != 1 ||
+        (mp->colorspace && !fz_colorspace_is_gray(ctx, mp->colorspace))) {
+        fz_drop_pixmap(ctx, mp);
+        return NULL;
     }
     if (mp->w != main_w || mp->h != main_h) {
         fz_pixmap *scaled = fz_scale_pixmap(ctx, mp, 0, 0, (float)main_w,

@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #if defined(__i386__) || defined(__x86_64__)
 #include <sys/io.h>
@@ -178,6 +179,7 @@ typedef struct {
     int font_size, line_height, theme;
     unsigned stamp;
     int noutline;
+    int outline_loaded;
     OutlineItem outline[MAX_OUTLINE];
 } DocCacheEnt;
 
@@ -288,6 +290,7 @@ typedef struct {
     Uint32 last_flush_ms;
     Uint32 next_power_ms;
     int need_redraw;
+    int first_present_pending; /* primer present KMSDRM: doble frame */
 
     /* Estado de energía / WiFi para la barra derecha */
     int battery_present;
@@ -317,6 +320,7 @@ typedef struct {
     int noutline;
     int outline_sel;
     int outline_pending; /* PDF: cargar outline tras el primer frame en reposo */
+    int outline_loaded;  /* el outline actual ya se intentó/cargó (aunque vacío) */
     Uint32 outline_at;
 
     /* Pre-render de páginas vecinas para cambios de página instantáneos */
@@ -397,6 +401,8 @@ static void pdf_worker_shutdown(App *a);
 static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd, int wake_fd);
 static void update_chapter(App *a);
 static void save_outline_cache(App *a, const char *id);
+static void load_outline(App *a);
+static void show_notice(App *a, const char *title, const char *body);
 static int pdf_async_available(App *a);
 static void recycle_tex(App *a, SDL_Texture *tex, int w, int h);
 static int g_pdf_wake_fd = -1;
@@ -531,7 +537,17 @@ static void install_term_signals(void) {
     sigaction(SIGHUP, &sa, NULL);
 }
 
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
 static void logmsg(const char *fmt, ...) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(stderr, "[%4ld.%03ld] ", (long)ts.tv_sec,
+            (long)(ts.tv_nsec / 1000000));
     va_list ap;
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
@@ -1896,6 +1912,7 @@ static void fill_from_filename(const char *path, char *title, char *author) {
 }
 
 static void draw_current(App *a);
+static void present_current(App *a, int draw_first);
 
 static int cmp_books_alpha(const Book *a, const Book *b) {
     int c = strcmp(a->sortkey, b->sortkey);
@@ -2732,6 +2749,7 @@ static void zoom_cache_clear(App *a) {
 static void close_reader_views(App *a) {
     pdf_worker_cancel(a, 1);
     a->outline_pending = 0;
+    a->outline_loaded = 0;
     a->pending_page = -1;
     a->pending_zoom = a->pdf_zoom;
     a->page_tex_zoom = 100;
@@ -2753,6 +2771,7 @@ static void doc_cache_clear(App *a) {
         a->doc_cache[i].doc = NULL;
         a->doc_cache[i].id[0] = 0;
         a->doc_cache[i].noutline = 0;
+        a->doc_cache[i].outline_loaded = 0;
     }
 }
 
@@ -2773,12 +2792,14 @@ static fz_document *doc_cache_take(App *a, Book *b) {
             if (a->noutline > 0)
                 memcpy(a->outline, a->doc_cache[i].outline,
                        sizeof(OutlineItem) * (size_t)a->noutline);
+            a->outline_loaded = a->doc_cache[i].outline_loaded;
             return d;
         }
         fz_drop_document(a->mctx, a->doc_cache[i].doc);
         a->doc_cache[i].doc = NULL;
         a->doc_cache[i].id[0] = 0;
         a->doc_cache[i].noutline = 0;
+        a->doc_cache[i].outline_loaded = 0;
     }
     return NULL;
 }
@@ -2810,6 +2831,7 @@ static void stash_reader_doc(App *a) {
     a->doc_cache[slot].theme = a->theme;
     a->doc_cache[slot].stamp = ++a->doc_cache_clock;
     a->doc_cache[slot].noutline = a->noutline;
+    a->doc_cache[slot].outline_loaded = a->outline_loaded;
     if (a->noutline > 0)
         memcpy(a->doc_cache[slot].outline, a->outline,
                sizeof(OutlineItem) * (size_t)a->noutline);
@@ -2964,6 +2986,30 @@ static void flatten_outline_doc(fz_context *ctx, fz_document *doc,
     }
 }
 
+static int pdf_write_cmd(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void pdf_child_notify(int fd, char c) {
+    for (;;) {
+        ssize_t n = write(fd, &c, 1);
+        if (n == 1) return;
+        if (n < 0 && errno == EINTR) continue;
+        return;
+    }
+}
+
 static void pdf_worker_stop(PdfWorker *w) {
     if (w->pid > 0) {
         if (!w->child_reaped) {
@@ -3093,9 +3139,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
                 free(items);
             }
             __atomic_store_n(&hdr->done, 1, __ATOMIC_RELEASE);
-            char r = hdr->ok ? '1' : '0';
-            ssize_t wn = write(wake_fd, &r, 1);
-            (void)wn;
+            pdf_child_notify(wake_fd, hdr->ok ? '1' : '0');
             continue;
         }
         int page = 0, zoom = 100;
@@ -3104,9 +3148,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
             hdr->kind = 0;
             hdr->ok = 0;
             __atomic_store_n(&hdr->done, 1, __ATOMIC_RELEASE);
-            char r = '0';
-            ssize_t wn = write(wake_fd, &r, 1);
-            (void)wn;
+            pdf_child_notify(wake_fd, '0');
             continue;
         }
         int ok = 0;
@@ -3139,7 +3181,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
             fz_irect bbox = fz_irect_from_rect(fz_make_rect(0, 0, (float)pw, (float)ph));
             if (bbox.x1 - bbox.x0 != pw) pw = bbox.x1 - bbox.x0;
             if (bbox.y1 - bbox.y0 != ph) ph = bbox.y1 - bbox.y0;
-            if (pw <= 0 || ph <= 0 ||
+            if (pw <= 0 || ph <= 0 || pw > PDF_MAX_W || ph > PDF_MAX_H ||
                 (size_t)pw * (size_t)ph > PDF_MAX_PIXELS)
                 fz_throw(ctx, FZ_ERROR_GENERIC, "página demasiado grande");
             pix = fz_new_pixmap_with_bbox(ctx, fz_device_bgr(ctx), bbox, NULL, 1);
@@ -3175,9 +3217,7 @@ static int pdf_prefetch_child(const char *path, int shm_fd, int cmd_fd,
         } fz_catch(ctx) {
         }
         __atomic_store_n(&hdr->done, 1, __ATOMIC_RELEASE);
-        char r = ok ? '1' : '0';
-        ssize_t wn = write(wake_fd, &r, 1);
-        (void)wn;
+        pdf_child_notify(wake_fd, ok ? '1' : '0');
     }
     if (doc) fz_drop_document(ctx, doc);
     pdfjpx_cache_clear(ctx, &jpx_cache);
@@ -3347,6 +3387,77 @@ static void pdf_apply_outline_text(App *a, const char *text, int len) {
     free(buf);
 }
 
+static void pdf_recover_pending(App *a, const char *why) {
+    if (a->pending_page < 0) return;
+    int tp = a->pending_page;
+    int tz = a->pending_zoom > 0 ? a->pending_zoom : a->pdf_zoom;
+    a->pending_page = -1;
+    a->pending_zoom = a->pdf_zoom;
+    logmsg("pdf: pedido pendiente falló (%s), render de respaldo página %d", why, tp + 1);
+    if (a->mode != MODE_READER || !a->doc || !a->doc_is_pdf ||
+        tp < 0 || tp >= a->total) {
+        a->need_redraw = 1;
+        return;
+    }
+    int old_page = a->page;
+    int old_zoom = a->pdf_zoom > 0 ? a->pdf_zoom : 100;
+    int old_tex_zoom = a->page_tex_zoom > 0 ? a->page_tex_zoom : 100;
+    if (tz < 100 || tz > PDF_MAX_ZOOM) tz = old_zoom;
+    float center = 0.5f;
+    if (tp == old_page && a->page_tex && old_tex_zoom > 0) {
+        int disp_h = a->page_tex_h;
+        if (tz != old_tex_zoom)
+            disp_h = (int)floorf((float)a->page_tex_h * (float)tz /
+                                 (float)old_tex_zoom + 0.5f);
+        if (disp_h > CONTENT_H) {
+            int sy = a->pdf_scroll_y;
+            if (sy < 0) sy = 0;
+            if (sy > disp_h - CONTENT_H) sy = disp_h - CONTENT_H;
+            center = ((float)sy + (float)CONTENT_H / 2.0f) / (float)disp_h;
+        }
+    }
+    zoom_cache_clear(a);
+    a->pending_zoom = tz;
+    if (tp == old_page) {
+        a->pdf_zoom = tz;
+        a->prefetch_waiting = 0;
+        if (render_reader_page(a) == 0) {
+            if (tz <= 100) {
+                a->pdf_scroll_y = 0;
+            } else {
+                int h = a->page_tex_h;
+                int maxy = h > CONTENT_H ? h - CONTENT_H : 0;
+                int ny = (int)(center * (float)h - (float)CONTENT_H / 2.0f);
+                if (ny < 0) ny = 0;
+                if (ny > maxy) ny = maxy;
+                a->pdf_scroll_y = ny;
+            }
+            save_progress(a);
+        } else {
+            a->pdf_zoom = old_zoom;
+            a->pending_zoom = old_zoom;
+            show_notice(a, "Error", "No se pudo renderizar la página.");
+        }
+    } else {
+        a->page = tp;
+        a->pdf_zoom = tz;
+        a->pdf_scroll_y = 0;
+        a->page_dir = tp > old_page ? 1 : -1;
+        a->prefetch_waiting = 0;
+        update_chapter(a);
+        if (render_reader_page(a) == 0) {
+            save_progress(a);
+        } else {
+            a->page = old_page;
+            a->pdf_zoom = old_zoom;
+            a->pending_zoom = old_zoom;
+            update_chapter(a);
+            show_notice(a, "Error", "No se pudo renderizar la página.");
+        }
+    }
+    a->need_redraw = 1;
+}
+
 static void pdf_worker_poll(App *a) {
     PdfWorker *w = &a->pdf_worker;
     if (!w->job_active) return;
@@ -3380,56 +3491,81 @@ static void pdf_worker_poll(App *a) {
         pdf_worker_stop(w);
         if (kind == 2) {
             a->outline_pending = 0;
+            load_outline(a);
+            update_chapter(a);
             a->need_redraw = 1;
         } else if (was_explicit && a->pending_page >= 0) {
-            a->pending_page = -1;
-            a->pending_zoom = a->pdf_zoom;
-            a->need_redraw = 1;
+            pdf_recover_pending(a, "el auxiliar terminó");
         } else if (rp >= 0) {
             w->failed_page = rp;
             snprintf(w->failed_path, sizeof w->failed_path, "%s", rpath);
         }
         return;
     }
-    int kind = hdr->kind;
+    int jk = w->job_kind;
+    int was_explicit = w->job_explicit;
     int req_page = w->job_page;
+    int req_zoom = w->job_zoom;
+    char rpath[1024];
+    snprintf(rpath, sizeof rpath, "%s", w->path);
+    int kind = (hdr && hdr->magic == PDF_SHM_MAGIC && hdr->kind == jk) ? hdr->kind : 0;
+    if (kind == 0) {
+        /* Respuesta corrupta o de tipo inesperado: descartar al auxiliar. */
+        pdf_worker_stop(w);
+        if (jk == 2) {
+            a->outline_pending = 0;
+            load_outline(a);
+            update_chapter(a);
+            a->need_redraw = 1;
+        } else if (was_explicit && a->pending_page >= 0) {
+            pdf_recover_pending(a, "respuesta inválida del auxiliar");
+        } else if (req_page >= 0) {
+            w->failed_page = req_page;
+            snprintf(w->failed_path, sizeof w->failed_path, "%s", rpath);
+        }
+        return;
+    }
     if (kind == 2) {
-        if (hdr->magic == PDF_SHM_MAGIC && hdr->ok && hdr->len >= 0 &&
+        if (jk == 2 && hdr->ok && hdr->len >= 0 &&
             (size_t)hdr->len <= PDF_SHM_OUTLINE_MAX) {
             pdf_apply_outline_text(a, (const char *)w->shm + PDF_SHM_OUTLINE_OFF, hdr->len);
             a->outline_pending = 0;
+            a->outline_loaded = 1;
             if (a->cur_book >= 0 && a->cur_book < a->nbooks)
                 save_outline_cache(a, a->books[a->cur_book].id);
             update_chapter(a);
             a->need_redraw = 1;
         } else {
             a->outline_pending = 0;
+            load_outline(a);
+            update_chapter(a);
             a->need_redraw = 1;
         }
     } else if (kind == 1) {
-        int hdr_ok = hdr->magic == PDF_SHM_MAGIC && hdr->ok &&
-                     hdr->w > 0 && hdr->h > 0 && hdr->stride == hdr->w * 4 &&
-                     hdr->page == req_page &&
+        int hdr_ok = hdr->ok && hdr->w > 0 && hdr->h > 0 &&
+                     hdr->w <= PDF_MAX_W && hdr->h <= PDF_MAX_H &&
+                     hdr->stride == hdr->w * 4 &&
+                     hdr->page == req_page && hdr->zoom == req_zoom &&
+                     hdr->zoom >= 25 && hdr->zoom <= PDF_MAX_ZOOM &&
                      (size_t)hdr->w * (size_t)hdr->h <= PDF_MAX_PIXELS;
-        if (w->job_explicit) {
+        if (was_explicit) {
             int apply = hdr_ok && a->mode == MODE_READER && a->doc &&
                         a->doc_is_pdf && a->pending_page >= 0 &&
-                        hdr->page == a->pending_page && hdr->zoom == a->pending_zoom &&
+                        hdr->page == a->pending_page &&
+                        hdr->zoom == a->pending_zoom &&
                         hdr->page >= 0 && hdr->page < a->total;
             if (apply) {
                 int nw = 0, nh = 0;
                 SDL_Texture *tex = pdf_shm_to_texture(a, hdr, &nw, &nh);
                 if (tex) {
                     pdf_commit_pending(a, tex, nw, nh, hdr->page, hdr->zoom);
+                    w->failed_page = -1;
+                    w->failed_path[0] = 0;
                 } else {
-                    a->pending_page = -1;
-                    a->pending_zoom = a->pdf_zoom;
-                    a->need_redraw = 1;
+                    pdf_recover_pending(a, "no se pudo subir la textura");
                 }
-            } else if (a->pending_page >= 0) {
-                a->pending_page = -1;
-                a->pending_zoom = a->pdf_zoom;
-                a->need_redraw = 1;
+            } else {
+                pdf_recover_pending(a, "resultado no coincide con el pedido");
             }
         } else {
             int want = -1;
@@ -3464,11 +3600,11 @@ static void pdf_worker_poll(App *a) {
                 w->failed_path[0] = 0;
             } else {
                 w->failed_page = req_page;
-                snprintf(w->failed_path, sizeof w->failed_path, "%s", w->path);
+                snprintf(w->failed_path, sizeof w->failed_path, "%s", rpath);
             }
         }
     }
-    if (hdr) hdr->done = 0;
+    if (hdr) __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
     char tmp[32];
     while (read(w->from_child_r, tmp, sizeof tmp) > 0) {}
     w->job_active = 0;
@@ -3531,6 +3667,8 @@ static int pdf_worker_spawn(App *a, const char *src) {
     if (pid == 0) {
         close(cmd[1]);
         close(res[0]);
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() == 1) _exit(127);
         execv("/proc/self/exe", args);
         _exit(127);
     }
@@ -3620,14 +3758,17 @@ static int pdf_worker_request_page(App *a, int page, int zoom, int explicit) {
     __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
     char buf[64];
     int len = snprintf(buf, sizeof buf, "%d %d\n", page, zoom);
-    ssize_t n = write(w->to_child_w, buf, (size_t)len);
-    if (n != len) {
+    if (pdf_write_cmd(w->to_child_w, buf, (size_t)len) != 0) {
         pdf_worker_stop(w);
         if (!explicit) {
             w->failed_page = page;
             snprintf(w->failed_path, sizeof w->failed_path, "%s", src);
         }
         return -1;
+    }
+    if (explicit) {
+        w->failed_page = -1;
+        w->failed_path[0] = 0;
     }
     w->job_active = 1;
     w->job_kind = 1;
@@ -3657,8 +3798,7 @@ static int pdf_worker_request_outline(App *a) {
     __atomic_store_n(&hdr->done, 0, __ATOMIC_RELEASE);
     char buf[32];
     int len = snprintf(buf, sizeof buf, "outline\n");
-    ssize_t n = write(w->to_child_w, buf, (size_t)len);
-    if (n != len) {
+    if (pdf_write_cmd(w->to_child_w, buf, (size_t)len) != 0) {
         pdf_worker_stop(w);
         return -1;
     }
@@ -3751,8 +3891,7 @@ static void wifi_scan_and_show(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
 
     char cmd[256];
     snprintf(cmd, sizeof cmd, "%s scan > %s/wifi-scan.txt 2>/dev/null", WIFI_BIN, RUN_DIR);
@@ -3805,8 +3944,7 @@ static void wifi_connect_saved(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
     /* El SSID viaja por entorno para no depender del quoting del shell. */
     setenv("NOTBOOK_WIFI_SSID", ssid, 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
@@ -3846,8 +3984,7 @@ static void wifi_button_on(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->wifi_searching = 0;
@@ -3911,8 +4048,7 @@ static void wifi_boot_connect(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
     int st = system(WIFI_BIN " connect > " RUN_DIR "/wifi-connect.log 2>&1");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
     a->wifi_searching = 0;
@@ -3967,6 +4103,7 @@ static void open_book(App *a, int book_index) {
     char err[256] = "";
     fz_document *doc = doc_cache_take(a, b);
     int from_cache = (doc != NULL);
+    int cached_outline_loaded = from_cache ? a->outline_loaded : 0;
     if (!doc) doc = open_layout_doc(a, b, err, sizeof err);
     if (!doc) {
         logmsg("error abriendo %s: %s", b->path, err);
@@ -4040,6 +4177,7 @@ static void open_book(App *a, int book_index) {
                entradas): mostrarlo primero y cargarlo en reposo tras el
                primer frame para no retrasar la primera página usable. */
             a->noutline = 0;
+            a->outline_loaded = 0;
             a->outline_pending = 1;
             a->outline_at = SDL_GetTicks() + 250;
         } else {
@@ -4047,7 +4185,12 @@ static void open_book(App *a, int book_index) {
             load_outline(a);
             ensure_accel_saved(a, doc, b->id);
         }
+    } else if (b->is_pdf && !cached_outline_loaded) {
+        a->outline_loaded = 0;
+        a->outline_pending = 1;
+        a->outline_at = SDL_GetTicks() + 250;
     } else {
+        a->outline_loaded = cached_outline_loaded;
         a->outline_pending = 0;
     }
     update_chapter(a);
@@ -4074,8 +4217,7 @@ static void show_busy(App *a, const char *title, const char *body) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
 }
 
 static void clear_busy(App *a) {
@@ -4228,7 +4370,10 @@ static void load_outline(App *a) {
     if (!a->doc) return;
     const char *id = NULL;
     if (a->cur_book >= 0 && a->cur_book < a->nbooks) id = a->books[a->cur_book].id;
-    if (id && load_outline_cache(a, id)) return;
+    if (id && load_outline_cache(a, id)) {
+        a->outline_loaded = 1;
+        return;
+    }
     fz_outline *outline = NULL;
     fz_try(a->mctx) {
         outline = fz_load_outline(a->mctx, a->doc);
@@ -4240,6 +4385,7 @@ static void load_outline(App *a) {
         fz_drop_outline(a->mctx, outline);
     }
     if (id) save_outline_cache(a, id);
+    a->outline_loaded = 1;
 }
 
 static void ensure_accel_saved(App *a, fz_document *doc, const char *id) {
@@ -4858,8 +5004,7 @@ static void trigger_sync(App *a) {
     snprintf(a->modal_hint, sizeof a->modal_hint, "Un momento…");
     a->modal = MODAL_SYNC;
     a->osd[0] = 0;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
 
     int st = system(SYNC_BIN " >/tmp/notbook-sync.log 2>&1");
     int rc = (st != -1 && WIFEXITED(st)) ? WEXITSTATUS(st) : -1;
@@ -4891,6 +5036,10 @@ static void trigger_sync(App *a) {
 static void suspend_now(App *a, const char *reason) {
     a->suspending = 1;
     if (a->mode == MODE_READER && a->doc) save_progress(a);
+    int restore_page = (a->mode == MODE_READER && a->doc && a->doc_is_pdf &&
+                        a->page_tex == NULL) ? a->page : -1;
+    int restore_zoom = (a->pending_page >= 0 && a->pending_zoom > 0)
+                           ? a->pending_zoom : a->pdf_zoom;
     pdf_worker_cancel(a, 1);
     a->pending_page = -1;
     a->pending_zoom = a->pdf_zoom;
@@ -4905,8 +5054,7 @@ static void suspend_now(App *a, const char *reason) {
     }
     snprintf(a->modal_hint, sizeof a->modal_hint, "Se reanuda con una tecla");
     a->modal = MODAL_NOTICE;
-    draw_current(a);
-    SDL_RenderPresent(a->ren);
+    present_current(a, 1);
     if (flush_now(a) != 0) sync();
     logmsg("suspendiendo: %s", reason);
     system("echo mem > /sys/power/state");
@@ -4914,6 +5062,21 @@ static void suspend_now(App *a, const char *reason) {
     a->modal = MODAL_NONE;
     a->suspending = 0;
     a->next_power_ms = SDL_GetTicks() + 60000;
+    if (restore_page >= 0 && restore_page < a->total && a->mode == MODE_READER &&
+        a->doc && a->doc_is_pdf && a->page_tex == NULL) {
+        if (!pdf_try_async_render(a, restore_page, restore_zoom)) {
+            zoom_cache_clear(a);
+            a->page = restore_page;
+            a->pdf_zoom = (restore_zoom >= 100 && restore_zoom <= PDF_MAX_ZOOM)
+                              ? restore_zoom : 100;
+            a->pdf_scroll_y = 0;
+            a->page_dir = 1;
+            a->prefetch_waiting = 0;
+            update_chapter(a);
+            if (render_reader_page(a) == 0) save_progress(a);
+            a->need_redraw = 1;
+        }
+    }
     a->need_redraw = 1;
 }
 
@@ -5778,6 +5941,19 @@ static void draw_current(App *a) {
     if (a->modal != MODAL_NONE) draw_modal(a);
 }
 
+/* Presenta el frame actual; en KMSDRM+GBM el primer swap puede dejar el
+   scanout negro, así que el primer contenido se presenta dos veces. */
+static void present_current(App *a, int draw_first) {
+    if (!a->ren) return;
+    if (draw_first) draw_current(a);
+    SDL_RenderPresent(a->ren);
+    if (a->first_present_pending) {
+        a->first_present_pending = 0;
+        draw_current(a);
+        SDL_RenderPresent(a->ren);
+    }
+}
+
 static void request_frame(App *a) {
     a->need_redraw = 1;
 }
@@ -6205,41 +6381,37 @@ static TTF_Font *open_font(const char *path, int size, int bold) {
     return f;
 }
 
-static int init_sdl(App *a) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
-        logmsg("SDL_Init: %s", SDL_GetError());
-        return -1;
-    }
-    SDL_ShowCursor(SDL_DISABLE);
-    if (a->snapshot) {
-        a->win = SDL_CreateWindow("notbook-preview", 0, 0, WIN_W, WIN_H, SDL_WINDOW_HIDDEN);
-        if (!a->win) {
-            logmsg("SDL_CreateWindow: %s", SDL_GetError());
-            return -1;
+/* La primera llamada a Mesa/llvmpipe (SDL_CreateRenderer KMSDRM) toca
+   decenas de MB de libLLVM/libgallium desde el SquashFS/HDD (~4,4 s en la
+   HP Mini). Leerlas secuencialmente con el splash aún visible cubre ese
+   hueco negro con Plymouth y deja la inicialización de SDL en ~0,5 s. */
+static void preload_mesa(void) {
+    static const char *const pats[] = {
+        "/usr/lib/libLLVM.so.*",
+        "/usr/lib/libgallium-*.so",
+    };
+    char buf[65536];
+    double t0 = mono_ms();
+    for (size_t p = 0; p < sizeof pats / sizeof pats[0]; p++) {
+        glob_t g;
+        if (glob(pats[p], 0, NULL, &g) != 0) continue;
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            int fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            for (;;) {
+                ssize_t n = read(fd, buf, sizeof buf);
+                if (n > 0) continue;
+                if (n < 0 && errno == EINTR) continue;
+                break;
+            }
+            close(fd);
         }
-        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_SOFTWARE);
-        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
-    } else {
-        a->win = SDL_CreateWindow("notbook", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                  WIN_W, WIN_H, SDL_WINDOW_FULLSCREEN_DESKTOP);
-        if (!a->win) {
-            logmsg("SDL_CreateWindow: %s", SDL_GetError());
-            return -1;
-        }
-        /* KMSDRM solo presenta a través de EGL/GLES: el renderer software puro
-           dibuja en un surface que nunca llega a pantalla, y el "opengl" de
-           escritorio queda negro con Mesa/GBM. Forzar opengles2. */
-        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
-        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_ACCELERATED);
-        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
+        globfree(&g);
     }
-    if (!a->ren) {
-        logmsg("SDL_CreateRenderer: %s", SDL_GetError());
-        return -1;
-    }
-    SDL_RenderSetLogicalSize(a->ren, WIN_W, WIN_H);
-    SDL_SetRenderDrawBlendMode(a->ren, SDL_BLENDMODE_BLEND);
-    SDL_StartTextInput();
+    logmsg("precarga Mesa/LLVM %.0f ms", mono_ms() - t0);
+}
+
+static int init_fonts(App *a) {
     if (TTF_Init() != 0) {
         logmsg("TTF_Init: %s", TTF_GetError());
         return -1;
@@ -6258,6 +6430,56 @@ static int init_sdl(App *a) {
     a->f_h2 = open_font(FONT_SERIF_B, 24, 0);
     a->f_initials = open_font(FONT_SERIF_B, 64, 0);
     if (!a->f_ui || !a->f_ui_b || !a->f_small || !a->f_h1) return -1;
+    return 0;
+}
+
+static int init_sdl(App *a) {
+    double t0 = mono_ms(), t;
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
+        logmsg("SDL_Init: %s", SDL_GetError());
+        return -1;
+    }
+    t = mono_ms();
+    logmsg("sdl: SDL_Init %.0f ms", t - t0);
+    SDL_ShowCursor(SDL_DISABLE);
+    if (a->snapshot) {
+        a->win = SDL_CreateWindow("notbook-preview", 0, 0, WIN_W, WIN_H, SDL_WINDOW_HIDDEN);
+        if (!a->win) {
+            logmsg("SDL_CreateWindow: %s", SDL_GetError());
+            return -1;
+        }
+        t0 = mono_ms();
+        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_SOFTWARE);
+        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
+        if (!a->ren) {
+            logmsg("SDL_CreateRenderer: %s", SDL_GetError());
+            return -1;
+        }
+        logmsg("sdl: ventana+renderer %.0f ms", mono_ms() - t0);
+    } else {
+        a->win = SDL_CreateWindow("notbook", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                  WIN_W, WIN_H, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        if (!a->win) {
+            logmsg("SDL_CreateWindow: %s", SDL_GetError());
+            return -1;
+        }
+        t = mono_ms();
+        logmsg("sdl: ventana %.0f ms", t - t0);
+        /* KMSDRM solo presenta a través de EGL/GLES: el renderer software puro
+           dibuja en un surface que nunca llega a pantalla, y el "opengl" de
+           escritorio queda negro con Mesa/GBM. Forzar opengles2. */
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+        a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_ACCELERATED);
+        if (!a->ren) a->ren = SDL_CreateRenderer(a->win, -1, 0);
+        if (!a->ren) {
+            logmsg("SDL_CreateRenderer: %s", SDL_GetError());
+            return -1;
+        }
+        logmsg("sdl: renderer %.0f ms", mono_ms() - t);
+    }
+    SDL_RenderSetLogicalSize(a->ren, WIN_W, WIN_H);
+    SDL_SetRenderDrawBlendMode(a->ren, SDL_BLENDMODE_BLEND);
+    SDL_StartTextInput();
     SDL_RendererInfo info;
     if (SDL_GetRendererInfo(a->ren, &info) == 0)
         logmsg("video=%s renderer=%s", SDL_GetCurrentVideoDriver(), info.name);
@@ -6377,8 +6599,7 @@ int main(int argc, char **argv) {
     app.prev_tex_zoom = 100;
     app.snapshot = shot_path != NULL;
     app.ac_state = -1;
-    app.last_flush_ms = SDL_GetTicks();
-    app.next_power_ms = app.last_flush_ms;
+    app.first_present_pending = 1;
 
     ensure_dirs();
     init_themes(&app);
@@ -6386,14 +6607,8 @@ int main(int argc, char **argv) {
     if (shot_clock >= 0) app.clock_show = shot_clock != 0;
     clock_refresh(&app, time(NULL));
     load_saved_wifi(&app);
-    if (init_sdl(&app) != 0) return 1;
-    if (!app.snapshot) {
-        open_input_fds();
-        install_term_signals();
-    }
 
-    /* Presupuesto acotado de caché MuPDF: evita crecimiento sin límite en
-       2 GB de RAM manteniendo capítulos/imágenes recientes en memoria. */
+    /* Todo lo que no necesita SDL/DRM se hace con el splash todavía visible. */
     app.mctx = fz_new_context(NULL, NULL, 128 << 20);
     if (!app.mctx) { logmsg("fz_new_context falló"); return 1; }
     memset(&app.jpx_cache, 0, sizeof app.jpx_cache);
@@ -6420,6 +6635,27 @@ int main(int argc, char **argv) {
             if (strncmp(app.books[i].src, "/mnt/live/ro/", 13) == 0) nsq++;
         logmsg("biblioteca: %d libros (%d desde squashfs)", app.nbooks, nsq);
     }
+
+    if (init_fonts(&app) != 0) {
+        logmsg("no se pudieron cargar las fuentes");
+        return 1;
+    }
+    if (!app.snapshot) preload_mesa();
+    if (!app.snapshot) {
+        /* Plymouth debe soltar /dev/dri/card0 antes de que SDL KMSDRM lo abra;
+           fuentes/TTF ya quedaron cargadas con el splash aún visible. */
+        double ts = mono_ms();
+        int st = system("/usr/local/bin/notbook-splash-ctl stop >/dev/null 2>&1");
+        (void)st;
+        logmsg("splash: DRM liberado para init_sdl (%.0f ms)", mono_ms() - ts);
+    }
+    if (init_sdl(&app) != 0) return 1;
+    if (!app.snapshot) {
+        open_input_fds();
+        install_term_signals();
+    }
+    app.last_flush_ms = SDL_GetTicks();
+    app.next_power_ms = app.last_flush_ms;
 
     if (app.snapshot) {
         int rc = do_snapshot(&app, shot_state, shot_theme, shot_page, shot_book, shot_path);
@@ -6465,11 +6701,11 @@ int main(int argc, char **argv) {
         if (stat(BOOKS_DIR, &ust) == 0) app.books_stamp = ust.st_mtime;
     }
     request_frame(&app);
-    int first_frame = 1;
     int covers_preloaded = app.snapshot;
+    int display_ready = 0;
     /* Primer arranque tras instalar, o instalación sin libros: levantar WiFi.
        Si hay redes guardadas intenta conectar/sincronizar sola; si no, abre
-       el selector de redes. */
+       el selector de redes. Se difiere hasta después del primer frame. */
     int first_boot = (access(RUN_DIR "/.firstboot", F_OK) == 0);
     if (first_boot) {
         unlink(RUN_DIR "/.firstboot");
@@ -6479,10 +6715,7 @@ int main(int argc, char **argv) {
         app.wifi_physical_off = 1;
         wifi_physical_off(&app);
     }
-    /* Arranque: con AC conecta las redes guardadas (si falla abre W);
-       con batería queda apagada en ámbar. */
-    if (!app.wifi_physical_off && app.ac_state)
-        wifi_boot_connect(&app);
+    int wifi_boot_pending = (!app.wifi_physical_off && app.ac_state);
 
     app.next_power_ms = SDL_GetTicks() + BATTERY_POLL_MS;
     Uint32 next_usb_ms = SDL_GetTicks() + USB_POLL_MS;
@@ -6586,16 +6819,26 @@ int main(int argc, char **argv) {
         }
 
         if (app.need_redraw) {
-            draw_current(&app);
-            SDL_RenderPresent(app.ren);
-            if (first_frame) {
-                /* El primer swap de KMSDRM+GBM (Mesa/llvmpipe) deja el
-                   scanout en negro; un segundo cuadro completo lo activa. */
-                first_frame = 0;
-                draw_current(&app);
-                SDL_RenderPresent(app.ren);
+            present_current(&app, 1);
+            int content_ready = (app.mode == MODE_LIBRARY) ||
+                (app.mode == MODE_READER && app.doc && app.pending_page < 0);
+            if (!app.snapshot && !display_ready && content_ready) {
+                display_ready = 1;
+                int fd = open("/run/notbook-display-ready",
+                              O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) close(fd);
+                logmsg("display-ready modo=%s", app.mode == MODE_READER ? "lector" : "biblioteca");
             }
             app.need_redraw = 0;
+        }
+        /* Arranque: con AC se conecta la WiFi guardada después de mostrar el
+           primer frame real de la biblioteca/lector (el splash ya se liberó
+           justo antes de init_sdl). */
+        if (wifi_boot_pending && display_ready) {
+            wifi_boot_pending = 0;
+            if (!app.wifi_physical_off && app.ac_state)
+                wifi_boot_connect(&app);
+            request_frame(&app);
         }
         /* En PDF la página vecina se renderiza en un hilo worker con su
            propio documento MuPDF: nunca bloquea la lectura ni la entrada.

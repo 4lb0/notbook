@@ -2,34 +2,21 @@
 description="Splash de arranque notbook (Plymouth)"
 
 depend() {
-  after udev-trigger
+  after devfs
+  before udev-trigger
 }
 
 start() {
   mkdir -p /run/plymouth /run/notbook
-  # El nodo DRM suele aparecer por devtmpfs en pocos ms; no esperar a que
-  # udev-settle termine todos los dispositivos del sistema.
-  i=0
-  while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 100 ]; do
-    sleep 0.05
-    i=$((i + 1))
-  done
-  if [ ! -e /dev/dri/card0 ]; then
-    return 0
-  fi
   ebegin "Mostrando splash de notbook"
-  /usr/sbin/plymouthd --mode=boot --graphical-boot --pid-file=/run/plymouth/pid \
-    --attach-to-session </dev/null >/dev/null 2>&1 &
-  ( sleep 0.2; timeout 2 /usr/bin/plymouth --show-splash >/dev/null 2>&1 ) &
+  # El helper espera /dev/dri/card0 en segundo plano para no bloquear
+  # udev/udev-trigger; el splash aparece apenas el DRM registra el nodo.
+  ( /usr/local/bin/notbook-splash-ctl start ) </dev/null >/dev/null 2>&1 &
   eend 0
 }
 
 stop() {
   ebegin "Cerrando splash de notbook"
-  timeout 2 /usr/bin/plymouth --quit >/dev/null 2>&1 || true
-  if [ -f /run/plymouth/pid ]; then
-    kill "$(cat /run/plymouth/pid 2>/dev/null)" 2>/dev/null || true
-    rm -f /run/plymouth/pid
-  fi
+  /usr/local/bin/notbook-splash-ctl stop
   eend 0
 }

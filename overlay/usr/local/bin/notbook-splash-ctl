@@ -1,0 +1,199 @@
+#!/bin/sh
+# Controla Plymouth (splash de arranque) de notbook.
+# Uso: notbook-splash-ctl start|stop
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+PIDFILE=/run/plymouth/pid
+STOPPED=/run/plymouth/stopped
+LOCK=/run/plymouth/start.lock
+WATCH_DIR=/run/plymouth/watch
+
+slog() {
+  read -r up _ < /proc/uptime 2>/dev/null || up=?
+  printf '%s splash-ctl: %s\n' "$up" "$*" >> /var/log/notbook.log 2>/dev/null || true
+}
+
+alive() {
+  [ -n "$1" ] || return 1
+  comm=""
+  IFS= read -r comm < "/proc/$1/comm" 2>/dev/null || return 1
+  [ "$comm" = plymouthd ]
+}
+
+splash_pids() {
+  for c in /proc/[0-9]*/comm; do
+    comm=""
+    IFS= read -r comm < "$c" 2>/dev/null || continue
+    [ "$comm" = plymouthd ] || continue
+    p=${c#/proc/}
+    echo "${p%/comm}"
+  done
+}
+
+show_splash_bg() {
+  ( sleep 0.2; timeout 5 /usr/bin/plymouth --show-splash >/dev/null 2>&1 ) \
+    </dev/null >/dev/null 2>&1 &
+}
+
+launch_daemon() {
+  rm -f "$PIDFILE"
+  /usr/sbin/plymouthd --mode=boot --graphical-boot --pid-file="$PIDFILE" \
+    --attach-to-session </dev/null >/dev/null 2>&1 &
+  i=0
+  while [ ! -s "$PIDFILE" ] && [ "$i" -lt 40 ]; do
+    [ -e "$STOPPED" ] && break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if [ -e "$STOPPED" ] || ! alive "$(cat "$PIDFILE" 2>/dev/null)"; then
+    rm -f "$PIDFILE"
+    return 1
+  fi
+  slog "plymouthd iniciado pid=$(cat "$PIDFILE" 2>/dev/null)"
+  return 0
+}
+
+ensure_watchdog() {
+  if [ -d "$WATCH_DIR" ]; then
+    wpid=$(cat "$WATCH_DIR/pid" 2>/dev/null)
+    if [ -n "$wpid" ] && kill -0 "$wpid" 2>/dev/null; then
+      return 0
+    fi
+    rm -rf "$WATCH_DIR"
+  fi
+  mkdir "$WATCH_DIR" 2>/dev/null || return 0
+  (
+    while [ ! -e "$STOPPED" ]; do
+      sleep 0.2
+      [ -e "$STOPPED" ] && break
+      pid=$(cat "$PIDFILE" 2>/dev/null)
+      if ! alive "$pid"; then
+        if ! mkdir "$LOCK" 2>/dev/null; then
+          lpid=$(cat "$LOCK/pid" 2>/dev/null)
+          if [ -n "$lpid" ] && { alive "$lpid" || kill -0 "$lpid" 2>/dev/null; }; then
+            continue
+          fi
+          rm -rf "$LOCK"
+          mkdir "$LOCK" 2>/dev/null || continue
+        fi
+        wpid=$(cat "$WATCH_DIR/pid" 2>/dev/null)
+        echo "$wpid" > "$LOCK/pid"
+        slog "splash ausente; relanzando plymouthd"
+        for p in $(splash_pids); do
+          kill -9 "$p" 2>/dev/null || true
+        done
+        rm -f "$PIDFILE"
+        if [ ! -e "$STOPPED" ] && launch_daemon; then
+          if [ -e "$STOPPED" ]; then
+            for p in $(splash_pids); do
+              kill -9 "$p" 2>/dev/null || true
+            done
+            rm -f "$PIDFILE"
+          else
+            show_splash_bg
+          fi
+        fi
+        rm -rf "$LOCK"
+      fi
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  echo $! > "$WATCH_DIR/pid"
+}
+
+stop_splash() {
+  mkdir -p /run/plymouth
+  : > "$STOPPED"
+  if [ -d "$WATCH_DIR" ]; then
+    wpid=$(cat "$WATCH_DIR/pid" 2>/dev/null)
+    [ -n "$wpid" ] && kill "$wpid" 2>/dev/null || true
+    rm -rf "$WATCH_DIR"
+    sleep 0.05
+  fi
+  pids=$(splash_pids | tr '\n' ' ')
+  slog "deteniendo splash pids=${pids:-none}"
+  if [ -n "${pids# }" ]; then
+    # Pedir salida reteniendo el último frame (sin restaurar consola/VT):
+    # SDL KMSDRM lo reemplaza recién en el primer present. La espera usa
+    # read sobre pocos PIDs (nada de escanear /proc cada 20 ms).
+    timeout 1 /usr/bin/plymouth quit --retain-splash >/dev/null 2>&1 &
+    q=$!
+    sleep 0.03
+    for pid in $pids; do
+      alive "$pid" && kill -9 "$pid" 2>/dev/null || true
+    done
+    kill "$q" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 5 ]; do
+      any=0
+      for pid in $pids; do
+        alive "$pid" && any=1
+      done
+      [ "$any" = 0 ] && break
+      sleep 0.02
+      i=$((i + 1))
+    done
+  fi
+  rm -f "$PIDFILE" /run/plymouth/plymouth-openrc-plugin.pid
+  slog "splash detenido/DRM libre"
+}
+
+start_splash() {
+  mkdir -p /run/plymouth /run/notbook
+  rm -f "$STOPPED"
+  pid=$(cat "$PIDFILE" 2>/dev/null)
+  if alive "$pid"; then
+    ensure_watchdog
+    return 0
+  fi
+  rm -f "$PIDFILE"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    lpid=$(cat "$LOCK/pid" 2>/dev/null)
+    if alive "$lpid" || kill -0 "$lpid" 2>/dev/null; then
+      return 0
+    fi
+    rm -rf "$LOCK"
+    mkdir "$LOCK" 2>/dev/null || return 0
+  fi
+  echo $$ > "$LOCK/pid"
+  trap 'rm -rf "$LOCK"' 0 1 2 15
+  # En la HP Mini i915 no es built-in: si esperamos a udev-trigger, card0
+  # aparece recién a los ~12 s. Cargarlo acá (sysinit, ~5 s) adelanta el
+  # splash; se cargaría igual todos los arranques.
+  if [ ! -e /dev/dri/card0 ]; then
+    slog "cargando i915 temprano"
+    modprobe -q i915 </dev/null >/dev/null 2>&1 || true
+  fi
+  slog "esperando /dev/dri/card0 para splash"
+  i=0
+  while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 600 ]; do
+    [ -e "$STOPPED" ] && return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e /dev/dri/card0 ] || { slog "card0 no apareció; sin splash"; return 0; }
+  [ -e "$STOPPED" ] && return 0
+  # Plymouth del plugin OpenRC puede existir desde antes de card0 y expirar
+  # por DeviceTimeout; reemplazarlo por uno propio estable.
+  foreign=$(splash_pids | tr '\n' ' ')
+  if [ -n "${foreign# }" ]; then
+    slog "reemplazando plymouthd externo (${foreign% })"
+    for pid in $(splash_pids); do
+      kill -9 "$pid" 2>/dev/null || true
+    done
+    sleep 0.05
+    rm -f /run/plymouth/plymouth-openrc-plugin.pid
+  fi
+  [ -e "$STOPPED" ] && return 0
+  if ! launch_daemon; then
+    slog "plymouthd no arrancó"
+    return 0
+  fi
+  show_splash_bg
+  ensure_watchdog
+  return 0
+}
+
+case "${1:-}" in
+  start) start_splash ;;
+  stop)  stop_splash ;;
+  *) echo "uso: $0 start|stop" >&2; exit 2 ;;
+esac
