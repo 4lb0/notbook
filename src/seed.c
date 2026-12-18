@@ -204,7 +204,10 @@ static void generate_layout_cache(fz_context *ctx, const char *path, const char 
     char outline_name[160], outline_path[1400];
     char accel_sig[32], outline_sig[32];
     snprintf(accel_sig, sizeof accel_sig, "%d-%d-v%d", FONT_SIZE, LINE_HEIGHT, LAYOUT_VERSION);
-    snprintf(outline_sig, sizeof outline_sig, "%d-%d-v%d", FONT_SIZE, LINE_HEIGHT, LAYOUT_VERSION);
+    if (is_pdf)
+        snprintf(outline_sig, sizeof outline_sig, "pdf-v1");
+    else
+        snprintf(outline_sig, sizeof outline_sig, "%d-%d-v%d", FONT_SIZE, LINE_HEIGHT, LAYOUT_VERSION);
     snprintf(cache_dir, sizeof cache_dir, "%s/cache", outdir);
     snprintf(accel_name, sizeof accel_name, "%s.%s.accel", id, accel_sig);
     snprintf(outline_name, sizeof outline_name, "%s.%s.outline", id, outline_sig);

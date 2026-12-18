@@ -880,3 +880,148 @@ Los BMP generados para los 4 temas antes y después del cambio son idénticos
 byte a byte (`cmp OK`). En Linux/386 Docker el costo del reflow completo de
 la iteración 1 era ~157 ms con página 0 cacheada y ~1,3 s en este contenedor
 nativo; el cambio de tema ahora queda en el orden del frame de apertura.
+
+---
+
+# Lector PDF: prefetch en segundo plano y apertura (HP Mini real)
+
+Esta iteración se midió **en la HP Mini 110-1000 real** (Atom N270 1.6 GHz,
+2 GB RAM, HDD, Alpine i386, build `261218-0016`), no en Docker. Los binarios se
+compilaron en el contenedor `linux/386` y se ejecutaron por SSH en la netbook;
+para las métricas sin pantalla se usó SDL `dummy` + renderer `software` en el
+mismo hardware. Los PDFs reales se leyeron desde `/data/books` (HDD); el corpus
+sintético (texto corto/largo, imágenes, vectores complejos, tamaños/rotaciones)
+se copió a `/tmp/notbook-bench/books` (tmpfs) para aislar CPU de I/O. La app
+final se desplegó y arrancó en la netbook con build `261218-0016`; el zoom y el
+scroll se validaron con capturas `--shot` generadas en la netbook.
+
+## Cuellos de botella encontrados
+
+1. **Prefetch síncrono en el hilo de UI.** Después de presentar una página, el
+   loop bloqueaba `input_wait()` mientras rasterizaba la vecina. En la netbook:
+   Prompt Engineering (páginas escaneadas JPX 1740×2001) bloqueaba **5.007 s**
+   por prefetch; Compiler Design tenía vecinos de hasta **~617 ms**; el PDF
+   sintético de vectores ~158 ms y el de texto largo ~61 ms. Cualquier tecla
+   durante ese render esperaba a que terminara.
+2. **Primera página PDF retrasada por el outline.** En *Suma Teológica* (1.026
+   páginas, 400 entradas) `fz_load_outline()` tardaba **269 ms** antes de
+   mostrar la primera página. Además la firma de caché del outline incluía
+   `font_size`/`line_height`, aunque el layout PDF es fijo: cambiar el tamaño
+   de texto de EPUB invalidaba la caché del outline PDF y volvía a pagar el
+   costo. El `seed` sólo podía precomputar la firma por defecto.
+3. **Decodificación JPX fría inevitable con MuPDF.** En *Prompt Engineering*
+   cada página nueva decodifica dos imágenes JPEG 2000 (imagen + SMask) de
+   1740×2001: **4,3–5,7 s** de `fz_run_page()` frío; la misma página ya
+   cacheada en el store tarda **125–145 ms**. Se probó reducir el destino a
+   1/2, 1/4 y 1/10: el tiempo frío no baja (~4,9–5,5 s), o sea que MuPDF/OpenJPEG
+   decodifica a resolución completa igual. No se puede eliminar sin cambiar el
+   decoder; el prefetch en segundo plano lo oculta mientras el usuario lee la
+   página anterior.
+4. **Display lists de MuPDF: descartadas por medición.** En la netbook, construir
+   y ejecutar una display list por página fue **más lento** en la primera
+   pasada (Suma: render0 110→239 ms; Compiler: 245→314 ms; Prompt: 4.284→4.649
+   ms) y no mejoró el re-render de texto simple. Se descartó el experimento.
+5. **`save_progress()` resolvía bookmark MuPDF en cada página PDF**, aunque el
+   progreso PDF guarda directamente el número de página y la restauración no
+   usa el bookmark.
+
+## Cambios implementados
+
+- **Proceso auxiliar persistente de prefetch PDF (`src/main.c`).**
+  `pdf_worker_request()` lanza una vez `fork+exec` del mismo binario en modo
+  `--pdf-prefetch` para el PDF actual. El auxiliar abre su propio documento y
+  `fz_context` (store acotado a 32 MB, callbacks silenciosos), recibe
+  `"página zoom\n"` por un pipe, renderiza en BGRA y deja el pixmap en un
+  `memfd` compartido (cabecera de 64 B + hasta 700×528×4 = 1,48 MB).
+  `pdf_worker_poll()` sube el resultado a la textura SDL en el hilo de UI; el
+  auxiliar queda vivo y caliente para las páginas siguientes (su store conserva
+  recursos/imágenes ya decodificadas). Si hay que cancelar un render en curso
+  (navegación, zoom, salir del libro, suspender, apagar, shutdown) se envía
+  `SIGKILL` y se cosecha; en la netbook la cancelación tardó **1,6–2,8 ms**.
+  `input_wait()` agrega el pipe de finalización al `poll()` y
+  `reap_children()` reconoce el PID del auxiliar para no perder el resultado.
+  Si no hay fds de entrada (`poll()` no disponible, snapshots) se conserva el
+  camino síncrono.
+- **Outline PDF:** firma de caché fija `pdf-v1` independiente de
+  fuente/interlineado, usada también por `src/seed.c` (la clave de caché de
+  build ya incluye el hash de `seed.c`, así que se regenera). En la primera
+  apertura de un PDF sin caché, `open_book()` ya no carga el outline antes de
+  renderizar: marca `outline_pending` y el loop lo carga en reposo 250 ms
+  después del primer frame; cualquier tecla posterga la carga y `C` lo carga
+  síncrono para mostrar la lista.
+- **Progreso PDF:** `save_progress()` omite `fz_location_from_page_number()` /
+  `fz_make_bookmark()` cuando el documento es PDF (ahorra una llamada MuPDF por
+  página; el JSON guarda página directa).
+
+## Mediciones antes / después en la HP Mini real
+
+### PDFs reales de `/data/books` (harness en la netbook, SDL dummy/software)
+
+| Documento | `open_book` antes | `open_book` después | Render página 0 (repetido) | Prefetch vecino: bloqueo UI antes | Prefetch después (hilo UI) | Cancelar render en curso |
+|---|---:|---:|---:|---:|---:|---:|
+| Prompt Engineering (68 págs., JPX) | 4326 ms | 4305–4822 ms* | 126→127 ms | **5007,9 ms** | request 1,15 ms; auxiliar 5,7 s en fondo | 2,7 ms |
+| Suma Teológica (1026 págs.) | 375,0 ms | 244,9–247,0 ms | 3,9→3,8 ms | 5,6 ms | request 1,15 ms; auxiliar 164 ms en fondo | 1,6 ms |
+| Compiler Design in C (986 págs.) | 371,8 ms | 343,0–345,2 ms | 53,2→53,2 ms | 5,8 ms (vecinos complejos ~0,4–0,6 s) | request 1,26 ms; auxiliar 130–618 ms en fondo | 1,6 ms |
+
+\*Prompt está dominado por la decodificación JPX fría de la página 0
+(4,3–5,7 s con variación térmica/CPU); el outline sólo aportaba ~38 ms en ese
+PDF. En Suma el outline de 400 entradas (269 ms) dejó de bloquear la primera
+página: ~35% menos en `open_book`. El auxiliar de Suma/Compiler ocupó **~8,3–8,6
+MB RSS** ocioso tras el primer render, más el `memfd` mapeado (~1,5 MB), y su
+store está acotado a 32 MB. Tras un `SIGKILL`, pedir de nuevo la página
+(camino `reap_children`) devolvió resultado correcto en 7,9–11,1 ms en páginas
+ya cacheadas por el store del auxiliar.
+
+### Corpus sintético en la netbook (tmpfs; medianas de 6 PDFs, ms)
+
+| Métrica | Antes | Después |
+|---|---:|---:|
+| Apertura fría (`open_book`) | 137,8 | 137,4 |
+| Primera página usable | 137,8 | 137,4 |
+| Render tibio de página | 52,6 | 52,2 |
+| Avance de página (swap con prefetch listo) | 0,45 | 0,42 |
+| Retroceso de página (swap con vecino listo) | 0,32 | 0,22 |
+| Ir a página lejana (`G`/goto) | 56,1 | 56,2 |
+| Reabrir mismo PDF con LRU | 54,4 | 55,2 |
+| Zoom 150% (primer render) | 65,7 | 66,0 |
+| Zoom 200% (primer render) | 86,5 | 86,5 |
+| Secuencia de 20 páginas (promedio) | 50,3 | 50,6 |
+| RSS pico del harness (mediana; imágenes 42 MB) | ~17,8 MB | ~17,8 MB |
+
+La tabla sintética muestra que las primitivas de render no cambiaron (sin
+regresiones). La mejora de experiencia está en el bloqueo de UI: antes el
+prefetch se sumaba a la espera de tecla (hasta 5 s en Prompt, 0,16–0,6 s en
+vectores/Compiler); ahora el hilo de UI sólo paga **~1,2 ms** por pedido y el
+render corre en el auxiliar. El zoom/scroll de PDF se validó en la netbook con
+capturas (`pdf-100`, `pdf-125-scroll`, `pdf-150`, `pdf-200`, `pdf-200-scroll`,
+`pdf-next-reset`) y las texturas midieron 403×528 → 504×660 → 604×792 →
+806×1056 con scroll vertical y reset al cambiar de página.
+
+## Memoria, HDD y compromisos
+
+- **Memoria:** el padre suma ~1,5 MB de `memfd` mapeado por PDF abierto; el
+  auxiliar ocioso ~8,5 MB y store máximo 32 MB, y se destruye al volver a la
+  biblioteca, abrir otro libro, suspender o apagar. No hay hilos extra ni
+  crecimiento no acotado; `reap_children` y el loop principal no acumulan
+  procesos auxiliares.
+- **HDD:** el patrón de lectura secuencial es el mismo que el prefetch anterior
+  (el auxiliar abre el mismo PDF en sólo lectura y lee la página siguiente); no
+  se agregó actividad periódica de disco ni escrituras a `/data` por el lector.
+  El auxiliar se mantiene caliente entre páginas para no repetir apertura del
+  PDF en cada vuelta.
+- **Compromisos / límites:** la primera página de PDFs escaneados JPX sigue
+  costando 4–5 s (decodificación MuPDF); si el usuario pasa de página antes de
+  que termine el prefetch de una página JPX lenta, ese render explícito de la
+  página destino se hace síncrono en el hilo de UI (el prefetch en segundo plano
+  no bloquea la espera, pero el render pedido sí). El outline diferido puede
+  costar hasta ~269 ms en el hilo de UI si la caché no existe y el usuario está
+  inactivo; se posterga con cada tecla y `C` lo carga al instante.
+
+## Validación pendiente en hardware real
+
+- Probar con teclado físico en la build `261218-0016` el ciclo `Z`, scroll
+  `↑`/`↓`, cambio de página y `Esc` sobre los PDFs reales de `/data/books`.
+- Confirmar que tapa/suspensión (que ahora mata al auxiliar), reanudación y
+  apagado no dejan procesos `--pdf-prefetch` huérfanos.
+- Medir spindown/julios en batería con el auxiliar ocioso y con páginas JPX
+  largas, y probar PDFs sincronizados nuevos (sin caché de outline todavía).
