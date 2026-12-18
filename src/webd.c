@@ -26,6 +26,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -458,6 +459,18 @@ static void human_size(char *out, size_t sz, long long n) {
         snprintf(out, sz, "%lld B", n);
 }
 
+static int free_space_text(char *out, size_t sz) {
+    struct statvfs sv;
+    if (statvfs(g_books, &sv) != 0) return 0;
+    unsigned long long fr = sv.f_frsize ? (unsigned long long)sv.f_frsize
+                                         : (unsigned long long)sv.f_bsize;
+    unsigned long long bytes = (unsigned long long)sv.f_bavail * fr;
+    if (bytes > (unsigned long long)0x7fffffffffffffffULL)
+        bytes = (unsigned long long)0x7fffffffffffffffULL;
+    human_size(out, sz, (long long)bytes);
+    return 1;
+}
+
 static void handle_index(int fd, const char *query) {
     char msg[MSG_MAX] = "";
     if (query) {
@@ -504,22 +517,27 @@ static void handle_index(int fd, const char *query) {
             "<title>notbook — Libros</title><style>"
             "body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#f5f1e8;color:#2b2a26}"
             "main{max-width:960px;margin:0 auto;padding:24px 18px 60px}"
-            "h1{font-size:1.7rem;margin:0 0 6px}p.lead{margin:0 0 18px;color:#6a6558}"
+            "header{text-align:center;margin:0 0 18px}"
+            "h1{font-size:1.7rem;margin:0 0 6px}header p{margin:0;color:#6a6558}"
+            "p.lead{margin:0 0 18px;color:#6a6558}"
             ".card{background:#fffdf8;border:1px solid #d8cfbe;border-radius:10px;padding:16px;margin:14px 0;box-shadow:0 1px 3px rgba(0,0,0,.05)}"
             ".msg{background:#e8f3e8;border-color:#9bc69b;padding:10px 14px;margin:14px 0;border-radius:8px}"
             "form.upload{display:flex;gap:10px;flex-wrap:wrap;align-items:center}"
             "input[type=file]{flex:1 1 320px;min-width:0}"
             "input[type=text]{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #c9c0ae;border-radius:6px;background:#fff}"
-            "button{padding:8px 13px;border:1px solid #8c7a5b;border-radius:6px;background:#8c7a5b;color:#fff;cursor:pointer;font-size:.95rem}"
-            "button:hover{background:#6e6048}button.danger{background:#a94a3e;border-color:#8f3a30}"
-            "button.danger:hover{background:#8a352b}"
+            "button{padding:8px 13px;border:1px solid #8c7a5b;border-radius:6px;background:#8c7a5b;color:#fff;cursor:pointer;font-size:.95rem;line-height:1.1;white-space:nowrap}"
+            "button:hover{background:#6e6048}"
+            "button.danger{background:#fffdf8;color:#a94a3e;border-color:#c99a93}"
+            "button.danger:hover{background:#a94a3e;color:#fff;border-color:#8f3a30}"
             "table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #e6ded0;vertical-align:middle}"
             "th{color:#6a6558;font-weight:600;font-size:.85rem}td.name{font-weight:600;word-break:break-word}"
-            "form.rename{display:flex;gap:6px}form.rename input{flex:1;min-width:150px}form.inline{display:inline}"
-            "td.actions{white-space:nowrap}@media(max-width:720px){th.size,td.size{display:none}td.actions{display:flex;gap:6px;flex-wrap:wrap}}"
+            "div.acts{display:flex;gap:6px;align-items:center;justify-content:flex-end}"
+            "form.rename{display:flex;gap:6px;flex:1 1 auto;min-width:0}form.rename input{flex:1;min-width:90px}"
+            "form.inline{display:inline-flex;margin:0;flex:0 0 auto}"
+            "td.actions{white-space:nowrap}@media(max-width:720px){th.size,td.size{display:none}div.acts{flex-wrap:wrap}}"
             "</style></head><body><main>"
-            "<h1>notbook · biblioteca</h1>"
-            "<p class=\"lead\">Subir, renombrar o borrar EPUB y PDF en la HP Mini.</p>");
+            "<header><h1>notbook · biblioteca</h1>"
+            "<p>Subir, renombrar o borrar EPUB y PDF en la HP Mini.</p></header>");
     if (msg[0]) {
         buf_add(&h, "<div class=\"card msg\">");
         buf_html(&h, msg);
@@ -530,7 +548,11 @@ static void handle_index(int fd, const char *query) {
             "<input type=\"file\" name=\"files\" accept=\".epub,.pdf,application/epub+zip,application/pdf\" multiple required>"
             "<button type=\"submit\">Subir libros</button></form>"
             "<p class=\"lead\" style=\"margin:10px 0 0\">Solo .epub y .pdf; el archivo se escribe primero de forma temporal y se instala al completar.</p></div>");
-    buf_addf(&h, "<p class=\"lead\">%d libro%s</p>", nf, nf == 1 ? "" : "s");
+    char free_txt[32];
+    int have_free = free_space_text(free_txt, sizeof free_txt);
+    buf_addf(&h, "<p class=\"lead\">%d libro%s", nf, nf == 1 ? "" : "s");
+    if (have_free) buf_addf(&h, " · %s libres", free_txt);
+    buf_add(&h, "</p>");
     if (nf == 0) {
         buf_add(&h, "<div class=\"card\">No hay libros.</div>");
     } else {
@@ -546,7 +568,7 @@ static void handle_index(int fd, const char *query) {
             buf_html(&h, files[i].name);
             buf_add(&h, "</a></td><td class=\"size\">");
             buf_add(&h, sz);
-            buf_add(&h, "</td><td class=\"actions\"><form class=\"rename\" action=\"/rename\" method=\"post\" onsubmit=\"return true\">"
+            buf_add(&h, "</td><td class=\"actions\"><div class=\"acts\"><form class=\"rename\" action=\"/rename\" method=\"post\" onsubmit=\"return true\">"
                         "<input type=\"hidden\" name=\"name\" value=\"");
             buf_html(&h, files[i].name);
             buf_add(&h, "\"><input type=\"text\" name=\"to\" value=\"");
@@ -556,7 +578,7 @@ static void handle_index(int fd, const char *query) {
                         "<form class=\"inline\" action=\"/delete\" method=\"post\" onsubmit=\"return confirm('¿Borrar este libro?');\">"
                         "<input type=\"hidden\" name=\"name\" value=\"");
             buf_html(&h, files[i].name);
-            buf_add(&h, "\"><button class=\"danger\" type=\"submit\">Borrar</button></form></td></tr>");
+            buf_add(&h, "\"><button class=\"danger\" type=\"submit\">Borrar</button></form></div></td></tr>");
             buf_free(&enc);
         }
         buf_add(&h, "</tbody></table></div>");

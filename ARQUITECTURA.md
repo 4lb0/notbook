@@ -7,7 +7,7 @@ notbook es un sistema operativo mínimo hecho a medida para la HP Mini 110-1000 
 - **Sistema de archivos raíz:** SquashFS de solo lectura con overlayfs efímero en tmpfs (60 % de la RAM).
 - **Datos persistentes:** partición ext4 con label `notbook-data` montada en `/data` (`books/` y `state/`).
 - **Entrada:** únicamente teclado, sin mouse ni cursor; toda la interfaz está en español.
-- **Estado medido y pendientes:** ver [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md).
+- **Estado medido y pendientes:** ver PERFORMANCE.md y REPORT_EN.md.
 
 ## Visión general
 
@@ -183,7 +183,7 @@ El estado en ejecución vive en `/run/notbook` (tmpfs): `settings.json`, `bright
 - **Sincronización de hora (NTP/RTC):** cada vez que arranca o se conecta la WiFi (con AC o batería, al obtener IP, desde `W`, botón físico o al conectar) la app lanza en segundo plano `/usr/local/bin/notbook-timesync` con stdio y fds cerrados. El script usa `flock` propio (`/run/notbook-timesync.lock`, distinto del lock de WiFi), throttle de 120 s entre intentos sin escribir en `/data`, y `timeout 12 ntpd -n -q` de BusyBox contra pares NTP; al tener éxito graba también el RTC con `hwclock -u -w` para que el próximo arranque no vuelva a una hora vieja. Registra en `/var/log/notbook-timesync.log`; si falla no afecta UI/red y se reintenta en la próxima conexión. La app dispara `timesync_try` también al obtener IP por netlink, no sólo con AC.
 - **Sincronización (`S`):** `notbook-sync` lee la URL de `/run/notbook/sync_url` o de `/etc/notbook/sync.conf` (por defecto `rsync://10.0.2.2:8730/ebooks/`), reutiliza la WiFi conectada o conecta usando redes guardadas y/o `WIFI_SSID`/`WIFI_PSK` de `sync.conf`, y si no hay WiFi usa Ethernet por DHCP. Despierta el disco y ejecuta `rsync` hacia `/data/books`; mantiene la WiFi encendida y los servicios de red al terminar también en batería. Al cerrar el modal la app reindexa la biblioteca.
 - **Compartir en red:** `notbook-smbd` (Samba, recurso `[books]` en `/data/books`, usuario `notbook`, SMB2, puerto 445) se levanta cuando hay red activa; `rsyncd` ya no existe en el netbook.
-- **Servidor web (`notbook-web`, `src/webd.c`):** HTTP en puerto 80 (red local, sin autenticación, un cliente a la vez). `GET /` lista libros `.epub`/`.pdf` y muestra formulario de subida múltiple, renombrar y borrar (con confirmación) y descarga (`GET /download?name=`). `POST /upload` procesa `multipart/form-data` en streaming a `/data/books/.notbook-web-<pid>-<n>.nbtmp`, hace `fsync` + `rename` atómico y `fsync` del directorio; rechaza rutas (`../`), nombres inválidos, extensiones no soportadas y destinos existentes. `POST /rename` y `POST /delete` validan nombres y sólo operan sobre archivos regulares; los cambios disparan el inotify de la app y reindexan la biblioteca. Verificado en HP Mini (subida 8,58 MB en 22,7 s = ~0,38 MB/s; descarga 8,58 MB en 18,2 s = ~0,47 MB/s; b43 es el cuello de botella).`
+- **Servidor web (`notbook-web`, `src/webd.c`):** HTTP en puerto 80 (red local, sin autenticación, un cliente a la vez). `GET /` muestra encabezado centrado, formulario de subida múltiple, contador de libros con espacio libre de `/data` (`statvfs`, `f_bavail`) y tabla de libros `.epub`/`.pdf` con tamaño, descarga (`GET /download?name=`) y acciones renombrar/borrar en una fila (borrar con confirmación y estilo delineado). `POST /upload` procesa `multipart/form-data` en streaming a `/data/books/.notbook-web-<pid>-<n>.nbtmp`, hace `fsync` + `rename` atómico y `fsync` del directorio; rechaza rutas (`../`), nombres inválidos, extensiones no soportadas y destinos existentes. `POST /rename` y `POST /delete` validan nombres y sólo operan sobre archivos regulares; los cambios disparan el inotify de la app y reindexan la biblioteca. Verificado en HP Mini (subida 8,58 MB en 22,7 s = ~0,38 MB/s; descarga 8,58 MB en 18,2 s = ~0,47 MB/s; b43 es el cuello de botella).
 - **Importación USB:** una regla udev (`99-notbook-usb.rules`) y un sello `/run/notbook/usb-imported` vigilado por inotify en la app llaman a `notbook-import-usb`. El script busca particiones removibles montables en ro, copia EPUB y PDF nuevos (hasta profundidad 4) y también los libros de un pendrive live de notbook (montando su SquashFS), sincroniza `/data/books` y deja `/run/notbook/usb-imported`; la app detecta el sello y recarga la biblioteca. Sin dispositivos removibles sale sin tocar `/data` ni despertar el HDD.
 
 ## Build, empaquetado y versionado
@@ -214,7 +214,7 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 - La contraseña de root de producción está bloqueada (`passwd -l root`). La ISO de producción no incluye SSH; la ISO debug sí agrega SSH por clave pública y WiFi local, por lo que no debe distribuirse como producción.
 - `ttyS0` tiene una shell root de diagnóstico en `inittab`; requiere acceso físico/serie o QEMU. Si se quiere cerrar esa vía en una imagen de producción, debe comentarse esa línea.
 - El proyecto se distribuye bajo licencia MIT ([LICENSE](LICENSE)).
-- Fuera de alcance por ahora: RSS offline, compartir artículos, notas (removidas) y una suite automática de tests de hardware. El backlog está en [IDEAS.md](IDEAS.md) y las validaciones reales/pendientes en [PERFORMANCE.md](PERFORMANCE.md).
+- Fuera de alcance por ahora: RSS offline, compartir artículos, notas (removidas) y una suite automática de tests de hardware. Las validaciones reales y pendientes están en PERFORMANCE.md.
 
 ## Atajos de teclado
 
@@ -264,7 +264,4 @@ El identificador de build UTC (`YYMMDD-HHMM`) se muestra en la barra lateral y e
 ## Documentación relacionada
 
 - [README.md](README.md): presentación, requisitos, build y uso rápido.
-- [PERFORMANCE.md](PERFORMANCE.md): auditoría de rendimiento, decisiones de HDD y resultados de validación en hardware real.
-- [REPORT_EN.md](REPORT_EN.md): informe equivalente en inglés.
 - [AGENTS.md](AGENTS.md): reglas y contexto para agentes que trabajen en el repositorio.
-- [IDEAS.md](IDEAS.md): backlog.

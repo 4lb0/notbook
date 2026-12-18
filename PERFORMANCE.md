@@ -1546,3 +1546,21 @@ Build final desplegado y probado en la HP Mini real: **`notbook 0.4` (`261218-21
 2. Comparación formal de velocidad SMB vs HTTP con el mismo archivo (medido HTTP ~0,38/0,47 MB/s); si se usa sólo web, evaluar apagar `smbd` para ahorrar sus tres procesos.
 3. Confirmación visual del LED y AP caído/restaurado físico; teclado físico/tapa.
 4. Autonomía con PDF escaneado/JPX y transferencia WiFi activa; la estimación de autonomía del build `1631` sigue siendo **~2,4–2,5 h** (WiFi conectada, pantalla 5%/apagada, batería actual ~78% de salud).
+
+---
+
+# Iteración 0.9 — ajustes de UI web y limpieza de documentación (build `261218-2141`)
+
+Build final desplegado y verificado en la HP Mini real: **`notbook 0.4` (`261218-2141`)** (`out/notbook-x86-20261218.iso`). Sin cambios en app, lector, WiFi, energía ni rendimiento medido.
+
+## Cambios
+
+- **Encabezado web centrado:** `GET /` centra el título y el subtítulo en un `<header>`; la grilla y el formulario de subida no cambian.
+- **Acciones en una sola fila:** renombrar y borrar se envuelven en un contenedor flex (`div.acts`), por lo que el botón **Borrar** queda al lado de **Renombrar** en vez de debajo; se estiliza como botón delineado rojo (fondo claro, texto rojo, hover sólido) para no competir con la acción principal y mantener el ancho de fila estable. En pantallas angostas las acciones hacen wrap.
+- **Espacio libre junto al contador:** `handle_index()` consulta `statvfs(g_books)` y muestra `f_bavail * f_frsize` con el mismo formateador (`GB`/`MB`/`KB`/`B`) al lado de la cantidad de libros, por ejemplo `58 libros · 143.68 GB libres`.
+- **Documentación:** README con descripción breve y sin sección de estado ni links a reportes; `IDEAS.md` eliminado; carpeta `books/` vacía con `.gitkeep` y `.gitignore` para no versionar EPUB. Los links a `PERFORMANCE.md`/`REPORT_EN.md` quedan sólo en `AGENTS.md`.
+
+## Validación
+
+- Compilación de `webd.c` sin warnings con `-Wall` dentro del build `linux/386`; prueba funcional del listado en Docker (contador con espacio libre y formularios en una fila).
+- En la HP Mini tras el deploy (`261218-2141`): `GET /` devuelve el `<header>` centrado y `58 libros · 143.68 GB libres` junto al listado; el servicio `notbook-web` sigue escuchando en puerto 80.

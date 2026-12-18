@@ -1403,3 +1403,21 @@ Final build deployed and tested on the real HP Mini: **`notbook 0.4` (`261218-21
 2. Formal SMB vs HTTP benchmark with the same file (HTTP measured ~0.38/0.47 MB/s); if only web is used, consider disabling `smbd` to save its three processes.
 3. Visual LED confirmation and physical AP loss/restore; physical keyboard/lid.
 4. Runtime with scanned/JPX PDF and active Wi-Fi transfer; the build `1631` battery estimate remains **~2.4–2.5 h** (Wi-Fi connected, screen 5%/off, current battery ~78% health).
+
+---
+
+# Iteration 0.9 — web UI tweaks and documentation cleanup (build `261218-2141`)
+
+Final build deployed and verified on the real HP Mini: **`notbook 0.4` (`261218-2141`)** (`out/notbook-x86-20261218.iso`). No changes to the app, reader, Wi-Fi, power policy or measured performance.
+
+## Changes
+
+- **Centered web header:** `GET /` centers the title and subtitle in a `<header>`; the book table and upload form are unchanged.
+- **Actions on one row:** rename and delete are wrapped in a flex container (`div.acts`), so the **Borrar** button sits next to **Renombrar** instead of below it; it is styled as an outlined red button (light background, red text, solid hover) to avoid competing with the primary action and keep row height stable. On narrow screens actions wrap.
+- **Free space next to the counter:** `handle_index()` calls `statvfs(g_books)` and shows `f_bavail * f_frsize` with the same formatter (`GB`/`MB`/`KB`/`B`) beside the book count, e.g. `58 libros · 143.68 GB libres`.
+- **Documentation:** README now has a short description with no status section and no links to reports; `IDEAS.md` removed; `books/` kept empty with `.gitkeep` and `.gitignore` so EPUBs are not versioned. Links to `PERFORMANCE.md`/`REPORT_EN.md` remain only in `AGENTS.md`.
+
+## Validation
+
+- `webd.c` compiles cleanly with `-Wall` in the `linux/386` build; functional listing test in Docker (counter with free space and inline action forms).
+- On the HP Mini after deploy (`261218-2141`): `GET /` returns the centered `<header>` and `58 libros · 143.68 GB libres` beside the listing; the `notbook-web` service keeps listening on port 80.

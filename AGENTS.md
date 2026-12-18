@@ -90,4 +90,3 @@ make clean          # limpia artefactos de out/
 - [README.md](README.md): presentación, requisitos, build, uso rápido; mantenerlo conciso y con comandos verificados contra `Makefile`/scripts. No inventar datos ni versiones.
 - [ARQUITECTURA.md](ARQUITECTURA.md): fuente de verdad de arranque, servicios, datos, app, WiFi, energía, build y atajos.
 - [PERFORMANCE.md](PERFORMANCE.md) y [REPORT_EN.md](REPORT_EN.md): cambios de rendimiento y resultados de validación; actualizar ambos si cambia el comportamiento medido.
-- [IDEAS.md](IDEAS.md): backlog; no implementar features de v2 sin pedido explícito.
