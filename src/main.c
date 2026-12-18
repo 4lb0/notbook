@@ -1324,13 +1324,22 @@ static void apply_brightness_sysfs(int pct) {
     globfree(&g);
 }
 
+static int ac_is_online(void);
+static int g_default_brightness = -1;
+
 static int brightness_get(void) {
     char buf[32];
-    if (read_file(BRIGHTNESS_FILE, buf, sizeof buf) <= 0) return 70;
-    int v = atoi(buf);
-    if (v < 5) v = 5;
-    if (v > 100) v = 100;
-    return v;
+    if (read_file(BRIGHTNESS_FILE, buf, sizeof buf) > 0) {
+        int v = atoi(buf);
+        if (v < 5) v = 5;
+        if (v > 100) v = 100;
+        return v;
+    }
+    /* Brillo inicial si el usuario nunca lo ajustó: 15% enchufado, 5% en
+       batería. Una vez ajustado se guarda BRIGHTNESS_FILE y no se toca más. */
+    if (g_default_brightness < 0)
+        g_default_brightness = ac_is_online() ? 15 : 5;
+    return g_default_brightness;
 }
 
 static int brightness_set(int pct) {

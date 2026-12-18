@@ -3,8 +3,28 @@
 # Uso: notbook-brightness +10 | -10 | set <n>
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 STATE=/run/notbook/brightness
-old=$(cat "$STATE" 2>/dev/null)
-case "$old" in ''|*[!0-9]*) old=70 ;; esac
+ac_online() {
+  for p in /sys/class/power_supply/*; do
+    [ -r "$p/type" ] || continue
+    ty=$(cat "$p/type" 2>/dev/null)
+    base=${p##*/}
+    case "$ty:$base" in
+      Mains:*|AC*:*|ADP*:*|ACAD*:*) ;;
+      *) continue ;;
+    esac
+    [ "$(cat "$p/online" 2>/dev/null)" = "1" ] && return 0
+  done
+  return 1
+}
+if [ -r "$STATE" ]; then
+  old=$(cat "$STATE" 2>/dev/null)
+  case "$old" in ''|*[!0-9]*) old= ;; esac
+else
+  old=
+fi
+if [ -z "$old" ]; then
+  if ac_online; then old=15; else old=5; fi
+fi
 [ "$old" -lt 5 ] && old=5
 [ "$old" -gt 100 ] && old=100
 cur=$old
