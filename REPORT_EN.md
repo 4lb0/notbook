@@ -1114,3 +1114,114 @@ reduced raster; normal navigation uses prefetched textures and avoids it.
   interaction (zoom/scroll, navigation during “Cargando página”, Esc/G/C),
   lid/suspend/resume with helper active and idle, poweroff and no orphan helper,
   and battery/spindown measurements with the idle helper.
+
+# PDF reader stabilization, lifecycle and splash (iteration 0.6)
+
+Final build built, deployed and measured on the real HP Mini: **`261218-1341`** (ISO `out/notbook-x86-20261218.iso`, squashfs `047877ec…`, initramfs `edc545a6…`). Performance harnesses were compiled against the final sources and run on the netbook with `SDL_VIDEODRIVER=dummy`/`SDL_RENDER_DRIVER=software` (screenless metrics). Keyboard input was tested through a real Linux `uinput` device; physical key confirmation remains a manual pending test.
+
+## 1. Lifecycle and JPX correctness fixes
+
+- **PDF helper:** child installs `PR_SET_PDEATHSIG(SIGKILL)`; parent ignores `SIGPIPE` and writes commands with `pdf_write_cmd()`. Shared response is strictly validated (magic, kind, `w/h/stride/zoom`, page range, pixel cap); an invalid, unknown-kind or mismatched response discards the helper and calls `pdf_recover_pending()`: synchronous fallback render when the target page is not yet visible, otherwise keep the old page and show a notice. Outline failures fall back to `load_outline()`. Stale async results never overwrite the visible page; `save_progress()` runs only once the requested page/zoom is actually shown. `Esc`, book switch, library return, suspend and poweroff cancel and kill the helper.
+- **Document cache:** `outline_loaded` survives LRU reuse (no duplicate outline request; correct chapter state). Suspend during a pending initial open restores or re-requests the page after resume.
+- **JPX/OpenJPEG (`src/pdfjpx.c`):** exception-safe cleanup of `opj_image/stream/codec`; validation of `w/h/prec/WinX0` and dimension product; reject indexed colorspaces and non-single-component masks; a MuPDF mask may legitimately have `colorspace == NULL` and `n=1` (Bruja JBIG2 mask) and is accepted; if a colorspace is present it must be gray. Original MuPDF `fz_device` wrapping (identity draw device + `fz_run_page` with page matrix) is kept so fallback sampling stays consistent.
+- **Splash (`notbook-splash-ctl`, `notbook-start`, `src/main.c`):** see section 4. Splash is no longer killed by `notbook-start` before waiting for data or during MuPDF/font setup.
+
+## 2. Synthetic JPX suite (Docker linux/386 + OpenJPEG/MuPDF vs base without `pdfjpx`)
+
+12 pages (640×480 unless noted) plus a `/Rotate 90` JPX/SMask page: RGB, gray, RGB+JPX mask, odd dimensions 333×77, 90° rotation, SYCC, CMYK, 16-bit gray, Decode array, ColorKey, subsampled, internal alpha. All completed without crashes/exceptions; rotated page is 683×528. Pixel difference (0–255) against base MuPDF render:
+
+| Variant | Dimensions | Mean | Max | Pixels >32 |
+|---|---:|---:|---:|---:|
+| RGB | 408×528 | 0.396 | 255 | 0.346% |
+| Gray | 408×528 | 0.311 | 255 | 0.148% |
+| RGB + JPX mask | 408×528 | 1.244 | 253 | 1.324% |
+| Odd dimensions | 700×373 | 0.000 | 0 | 0% |
+| Rotated 90° (alongside 640×480 page) | 683×528 | 0.266 | 59 | 0.289% |
+| SYCC | 408×528 | 0.410 | 255 | 0.348% |
+| CMYK | 408×528 | 0.067 | 105 | 0.062% |
+| 16-bit gray | 408×528 | 0.080 | 255 | 0.054% |
+| Decode array | 408×528 | 0.272 | 254 | 0.263% |
+| ColorKey | 408×528 | 0.329 | 255 | 0.293% |
+| Subsampled | 408×528 | 0.326 | 255 | 0.257% |
+| Internal alpha | 408×528 | 0.152 | 253 | 0.134% |
+| Real Bruja 2903×3948 + mask, `/Rotate 90` | 683×528 | 4.487 | 78 | 0.339% |
+
+Differences are concentrated on resampling edges (≤1.4% pixels >32); no structural artifacts or blank pages. Odd dimensions match exactly.
+
+## 3. Helper lifecycle on the HP Mini (final sources, build 1341)
+
+`life_test` harness (SDL dummy/software, temporary `RUN_DIR`, real books from `/data/books`, fresh process/state):
+
+| Test | Final result |
+|---|---|
+| Open Suma and return to library | `ok=1`, page 1, 340×528 texture; helper terminated on library return |
+| Kill helper during explicit goto to page 501 | synchronous fallback in **562.5 ms**, page 501 visible, helper dead/replaced |
+| Kill helper during prefetch | job cleaned (`job_active=0`), no orphan; next navigation to page 503 OK |
+| Kill helper immediately after opening PDF | synchronous fallback in **2127 ms**, page 1/408×528 |
+| Kill idle helper, request next page | helper respawned (`newpid=4370`), page visible |
+| `C` with outline pending | chapter modal opens with 400 entries, no block |
+| Switch book while request pending | new open at page 1, 403×528, new helper |
+| 8 open/close cycles of EPUB/PDF | RSS **17.50 → 15.77 MB**, no leftover helpers |
+| Progress restore | saved 43 → restored 43 |
+
+Clean final app run on netbook (EPUB `Learning LangChain`, idle): **0 CPU jiffies over 10 s**, no `/proc/diskstats` change, RSS 114.2 MB, `MemAvailable` 1.88 GB, no `--pdf-prefetch` process (book is EPUB). No orphans remained after tests.
+
+## 4. Splash and handoff on cold boot (HP Mini, build 1341)
+
+Real boot log (`/var/log/notbook.log`, `/proc/uptime`/app monotonic clock):
+
+| Event | Uptime |
+|---|---:|
+| `notbook-splash` service launches ctl; early `modprobe -q i915` | 5.17 s |
+| `card0` ready after loading i915 | 9.29 s |
+| Own `plymouthd` started (replacing OpenRC plugin daemon) | 9.69 s |
+| `notbook` process starts (splash still visible) | 17.53 s |
+| Mesa/LLVM/gallium preload ends | 24.03 s (**6.40 s**, hidden by splash) |
+| Splash stop requested (`quit --retain-splash` + fast release) | 24.12 s |
+| DRM free for `init_sdl` | 24.26 s (**244 ms** after request) |
+| `SDL_Init` / window / renderer | 75 / 528 / 91 ms |
+| `display-ready` (first real content frame presented) | 27.25 s |
+
+Splash stays visible roughly **9.7 → 24.1 s (14.4 s)**, versus ~3.7 s in the prior boot without these techniques and ~1.2–4 s in intermediate variants. Sequential preloading of `libLLVM.so.*` and `libgallium-*.so` removes the ~4.4 s black gap from first cold Mesa/EGL initialization (without preload `SDL_CreateWindow` measured 4,472 ms; with preload, 528 ms). Between releasing the splash and the first app dialog/window there is still a ~0.5–0.6 s gap (SDL takes DRM during init and cannot share it with Plymouth); when resuming a reader, the opening dialog appears there and the PDF page is ready ~3 s later (e.g. 27.25 s). Splash cannot literally stay until the reader paints the page because SDL KMSDRM needs DRM first; it does cover OpenRC waits, `/data` mount, MuPDF open, font loading and cold Mesa preload. `/run/notbook-display-ready` is created only on real content (library or reader with resolved page); `notbook-start` restarts splash if the app exits before that. First KMSDRM present is doubled to activate scanout.
+
+## 5. Keyboard input (full evdev path with `uinput`)
+
+Loaded `uinput.ko` and created a virtual Linux keyboard (`/dev/uinput`), restarting the app so it opened `/dev/input/event10`; keys were injected through the kernel input subsystem, not internal function calls. App received them via `poll()`/SDL and saved progress:
+
+- `→ →`: page 74 → 76 → 78 of the open EPUB.
+- `← ← ← ←`: page 78 → 74 (restored original progress).
+- Virtual device was destroyed and app cleanly restarted; no stuck descriptors or extra processes remained.
+
+SDL text input (`G` + digits + Enter) could not be injected with the virtual keyboard (SDL did not generate `SDL_TEXTINPUT` for that synthetic device), so `G`/`C` and the HP Mini physical keyboard (including PDF zoom/scroll and `Esc`) remain a **manual physical pending test**. This report does not claim they were physically tested.
+
+## 6. Final PDF reader performance
+
+`nav_probe` harness with final sources, real `/data/books` PDFs (same method as iteration 0.5): key handlers ~0.02–0.1 ms; rest is time until texture visible. Representative values (ms):
+
+| PDF | First page visible | Next from key | Zoom 125 / 150 / 200 visible | Outline | Explicit goto | Rapid final |
+|---|---:|---:|---:|---:|---:|---:|
+| Prompt Engineering (JPX) | 1563 | 1685 | 236 / 324 / 3070 | 12 ms | — | 248 |
+| Suma Teológica | 268 | 4.3 | 15 / 19 / 34 | 133 ms | 117 ms | 292 |
+| Compiler Design in C | 370 | 4.9 | 15 / 23 / 38 | — | — | — |
+| Bruja Brunilda en la playa (JPX+JBIG2) | 2559–2669 | 2215 | 1199 / 463 / 2004 | 2.9 ms | — | — |
+
+Parent RSS in harness 10–13 MB; helper 10–12 MB; no idle helpers at end of each case. Bruja returned to ~2.6 s after accepting MuPDF masks without colorspace (`n=1`) and keeping the original wrapper.
+
+Final synthetic corpus (same 6 pages as iteration 0.5; this run had the machine globally ~1.5× slower — base scan measured 171 ms vs 110 ms in the previous run — so absolute values are not comparable across boots; measured values recorded):
+
+| PDF | Cold open | Warm render | Seq20 avg | Reopen LRU | RSS |
+|---|---:|---:|---:|---:|---:|
+| text-small | 207 ms | 83 ms | 77 ms | 89 ms | 18.0 MB |
+| text-large | 256 ms | 97 ms | 97 ms | 101 ms | 18.0 MB |
+| image-heavy | 117 ms | 77 ms | 96 ms | 85 ms | 22.1 MB |
+| vector-complex | 256 ms | 218 ms | 211 ms | 227 ms | 17.8 MB |
+| mixed-sizes-rot | 62 ms | 22 ms | 34 ms | 29 ms | 17.7 MB |
+| single-page | 179 ms | 59 ms | — | 68 ms | 17.9 MB |
+
+Stabilization/splash changes add no periodic idle work; the only new boot cost is sequential reading of ~240 MB of Mesa/LLVM into page cache (≈6.4 s on the HP Mini, hidden by splash) and early `modprobe i915` (~4.4 s, advances `card0` ~2 s and competes with boot I/O; total time to content ended ~3–5 s above the variant without early i915). Memory: ~240 MB reclaimable page cache, no pressure on 2 GB (1.88 GB available idle).
+
+## 7. Real manual pending items
+
+- Confirm on the HP Mini physical keyboard: `Z`/arrows in PDF, `G`, `C`, `Esc`, theme/font (`T`, `,`, `.`) and shortcuts during “Cargando página”.
+- Lid/suspend/resume with helper active and idle, poweroff (`Q`), and no orphans after resume.
+- Battery consumption/spindown with idle helper and long JPX pages.
