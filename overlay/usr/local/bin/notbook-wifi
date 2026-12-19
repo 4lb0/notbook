@@ -14,8 +14,8 @@ OFF_MARK=/run/notbook/wifi_off
 LOCK=/run/notbook-wifi.lock
 UDHCPC_PID=/run/notbook/udhcpc.pid
 
-# Serializa con notbook-sync: si otra operación está en curso, esperamos.
-# El timeout evita que la UI quede colgada si otro proceso retiene el lock.
+# Serializa operaciones WiFi concurrentes; el timeout evita que la UI quede
+# colgada si otro proceso retiene el lock.
 mkdir -p /run/notbook
 if command -v flock >/dev/null 2>&1; then
   exec 8>"$LOCK"
@@ -127,7 +127,7 @@ scan() {
 
 connect() {
   # Si el usuario eligió una red puntual (W → Enter), probar sólo esa;
-  # sin TARGET, probar todas las guardadas para arranque/sync/debug.
+  # sin TARGET, probar todas las guardadas para arranque/debug.
   TARGET=${NOTBOOK_WIFI_SSID:-${2:-}}
   # PERSIST=1 (arranque/botón físico): si la red no está disponible, dejar
   # wpa_supplicant y udhcpc reintentando en segundo plano; no matar la radio.

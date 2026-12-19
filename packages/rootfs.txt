@@ -10,7 +10,6 @@ openssh-server
 kmod
 util-linux
 e2fsprogs
-rsync
 syslinux
 samba-server
 samba-common-tools

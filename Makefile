@@ -20,7 +20,7 @@ DOCKER_RUN := docker run --rm --platform $(PLATFORM) \
   -v $(CACHE):/cache \
   -e ALPINE_BRANCH=$(ALPINE_BRANCH) -e ZSTD_LEVEL=$(ZSTD_LEVEL)
 
-.PHONY: image iso data all run run-headless preview dev-image sync-daemon shell clean
+.PHONY: image iso data all run run-headless preview dev-image shell clean
 
 image:
 	docker build --platform $(PLATFORM) -t $(IMAGE) .

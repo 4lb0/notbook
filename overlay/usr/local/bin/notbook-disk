@@ -2,7 +2,7 @@
 # Política de disco de datos:
 #   on  -> con enchufe: disco siempre activo (sin spindown, APM máximo)
 #   off -> con batería: APM agresivo y spindown tras 60s de inactividad
-# Solo se escriben state/covers en flush explícito (tapa, batería baja, apagado, sync).
+# Solo se escriben state/covers en flush explícito (tapa, batería baja, apagado).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 MODE=${1:-auto}
 

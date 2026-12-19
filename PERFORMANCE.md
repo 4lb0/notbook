@@ -1564,3 +1564,20 @@ Build final desplegado y verificado en la HP Mini real: **`notbook 0.4` (`261218
 
 - Compilación de `webd.c` sin warnings con `-Wall` dentro del build `linux/386`; prueba funcional del listado en Docker (contador con espacio libre y formularios en una fila).
 - En la HP Mini tras el deploy (`261218-2141`): `GET /` devuelve el `<header>` centrado y `58 libros · 143.68 GB libres` junto al listado; el servicio `notbook-web` sigue escuchando en puerto 80.
+
+---
+
+# Iteración 0.10 — eliminación del Sync rsync (build `261219-0033`)
+
+Se quitó la sincronización de biblioteca por `rsync` de la app y del rootfs. Sin cambios en lector, WiFi, energía ni en el resto de los tiempos medidos.
+
+## Cambios
+
+- **App (`src/main.c`):** se eliminaron la tecla `S` (sincronizar), el ícono/fila `A` de ajustes, el modal de URL de servidor, `MODAL_SYNC`/`MODAL_SYNC_URL` (el modal genérico de espera pasa a `MODAL_BUSY`), los campos `sync_url`/`sync_url_edit`, `trigger_sync()`, los defines `SYNC_BIN`/`SYNC_URL_FILE`/`DEFAULT_SYNC_URL` y el ícono `IC_SYNC`. El mensaje de WiFi guardada ya no menciona `S`.
+- **Sistema:** se borraron `/usr/local/bin/notbook-sync`, `/etc/notbook/sync.conf` y `sync/rsyncd.conf`; se quitó `rsync` de `packages/rootfs.txt` y el target `sync-daemon` de `.PHONY`. `deploy.sh` conserva `rsync` sólo como transporte de actualización del sistema.
+- **Documentación:** README, ARQUITECTURA y AGENTS ya no listan la tecla `S`, la URL de servidor ni `notbook-sync`; los libros llegan por `notbook-web`, SMB o USB.
+
+## Validación
+
+- `make preview` compiló la app en `linux/386` y generó las 8 capturas; la barra lateral de biblioteca ya no muestra `Sync` ni `Ajustes`.
+- `make iso` construyó `out/notbook-x86-20261219.iso` (build `261219-0033`) sin warnings de compilación de la app.

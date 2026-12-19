@@ -3,7 +3,7 @@
 # La app (y notbook-brightness) crean marcas en /run/notbook/.dirty después
 # de cada escritura atómica; así no dependemos de mtime (reloj/RTC) y un
 # cierre de tapa sin cambios no toca el HDD.
-# Se llama en: cierre de tapa, batería baja, apagado, sync y periódicamente
+# Se llama en: cierre de tapa, batería baja, apagado y periódicamente
 # con AC.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 RUN=/run/notbook

@@ -32,7 +32,7 @@ Servidor web local:
 
 ## Requisitos
 
-- **Para construir:** Docker con soporte `linux/386`, `make`, `bash`. Para QEMU: `qemu-system-i386` y `nc`. Opcional: `rsync` para el daemon de sincronización del host.
+- **Para construir:** Docker con soporte `linux/386`, `make`, `bash`. Para QEMU: `qemu-system-i386` y `nc`.
 - **Para bootear la ISO:** HP Mini con CPU x86/Atom N270, BIOS, 2 GB RAM y pantalla 1024×600 (el hardware real reporta modo LVDS 1024×576; la UI se escala). La WiFi integrada BCM4312 requiere el firmware incluido en `firmware/b43`.
 - **Datos persistentes:** partición ext4 con label `notbook-data` montada en `/data` (`books/`, `state/`). El instalador la crea; en QEMU se usa `out/data.img`.
 
@@ -70,7 +70,7 @@ En la netbook todo se maneja por teclado, sin mouse ni cursor. Atajos principale
 | Contexto | Teclas | Acción |
 |---|---|---|
 | Biblioteca | `←` `→` `↑` `↓`, `PageUp`/`PageDown`, `Home`/`End` | Mover selección en la grilla 4×2 |
-| Biblioteca | `Enter`, `B`, `S`, `W`, `R`, `T`, `A`, `[` `]`, `H`, `Q` | Abrir, buscar, sincronizar, WiFi, recargar, tema, ajustes, brillo, reloj, apagar |
+| Biblioteca | `Enter`, `B`, `W`, `R`, `T`, `[` `]`, `H`, `Q` | Abrir, buscar, WiFi, recargar, tema, brillo, reloj, apagar |
 | Lector | `→` `↓` `Espacio` `PageDown` `Enter` / `←` `↑` `PageUp` `Backspace` | Página siguiente / anterior |
 | Lector PDF | `Z`; con zoom `↑`/`↓` | Ciclar zoom 100–200%; scroll vertical de la página |
 | Lector | `Esc`, `,`/`.`, `L`, `T`, `G`, `C`, `W`, `H`, `Q` | Biblioteca, tamaño de texto, interlineado, tema, ir a página, capítulos, WiFi, reloj, apagar |
@@ -84,7 +84,7 @@ make preview
 # salida esperada: out/preview/out/library-sepia.png, reader-sepia.png, chapters-sepia.png, ...
 ```
 
-La tabla completa de atajos, flujos de diálogos, WiFi, rsync y persistencia está en [ARQUITECTURA.md](ARQUITECTURA.md).
+La tabla completa de atajos, flujos de diálogos, WiFi, red y persistencia está en [ARQUITECTURA.md](ARQUITECTURA.md).
 
 ## Documentación
 
@@ -101,7 +101,6 @@ La tabla completa de atajos, flujos de diálogos, WiFi, rsync y persistencia est
 ├── packages/rootfs.txt   # paquetes Alpine del rootfs
 ├── scripts/              # build-iso.sh, build-data.sh, preview, QEMU
 ├── firmware/b43/         # firmware WiFi BCM4312
-├── sync/rsyncd.conf      # daemon rsync de ejemplo del host
 ├── assets/ design/       # capturas, fuentes y exploraciones de UI
 └── Makefile              # build, preview y QEMU
 ```
