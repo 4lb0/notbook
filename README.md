@@ -61,7 +61,7 @@ Al arrancar la ISO, el menú de `isolinux` ofrece **notbook (live USB)**, **Inst
 
 ### SSH de diagnóstico y WiFi local
 
-Hay una sola ISO común (`make iso`). Incluye `openssh-server` sólo con clave pública: la clave de la máquina que construye (`~/.ssh/id_ed25519.pub`) se copia a `out/authorized_keys` y queda autorizada para root (sin password). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600). Al arrancar, con AC o batería, intenta conectar la WiFi y la mantiene encendida; si no hay redes guardadas abre el selector `W`.
+Hay una sola ISO común (`make iso`). Incluye `openssh-server` sólo con clave pública: la clave de la máquina que construye (`~/.ssh/id_ed25519.pub`) se copia a `out/authorized_keys` y queda autorizada para root (sin password). Si existe el archivo local `localwifi` (línea 1 = SSID, línea 2 = contraseña), se incluye sólo dentro de la ISO como `/etc/notbook/localwifi.tsv` (modo 600). Al arrancar enchufada (AC) levanta la WiFi e intenta conectar las redes guardadas (si no hay redes abre el selector `W`); al arrancar en batería la deja apagada en ámbar hasta que se prenda desde `W` o el botón físico. Una vez encendida sigue activa aunque se desenchufe.
 
 ## Uso rápido
 

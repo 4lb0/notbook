@@ -68,9 +68,11 @@ start() {
   # Importar EPUBs/PDFs de pendrives USB en segundo plano (la app reindexa al
   # detectar usb-imported). Sin pendrive el script sale sin tocar el HDD.
   ( export NOTBOOK_IMPORT_BOOT=1; exec /usr/local/bin/notbook-import-usb ) </dev/null >/dev/null 2>&1 &
-  # La WiFi permanece encendida también en batería; la app conecta las
-  # redes guardadas tras el primer frame con wpa_supplicant/udhcpc
-  # persistentes. No se apaga la radio al arrancar.
+  # WiFi arranca apagada en soft-off ámbar; la app levanta y conecta las
+  # redes guardadas tras el primer frame sólo si está enchufada (AC). En
+  # batería queda apagada hasta que el usuario la prenda con W o el botón
+  # físico. Con nice bajo para no competir con el primer frame.
+  ( exec nice -n 19 /usr/local/bin/notbook-wifi-off ) </dev/null >/dev/null 2>&1 &
 }
 
 stop() {

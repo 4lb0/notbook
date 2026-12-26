@@ -4,6 +4,7 @@
 #   notbook-wifi connect -> conecta con redes guardadas, DHCP persistente
 #   notbook-wifi disconnect -> corta asociación/IP sin apagar la radio
 #   notbook-wifi off     -> apagado explícito (soft-off ámbar; core b43 activo)
+#   notbook-wifi boot-off -> apagado inicial de arranque (soft-off ámbar salvo pedido)
 #   notbook-wifi resume  -> reanuda wpa_supplicant/udhcpc tras suspender
 # El LED lo gobierna notbook-wifiled (demonio independiente, event-driven);
 # estos scripts no escriben triggers ni brightness del LED.
@@ -275,10 +276,12 @@ case "${1:-}" in
     wifi_down
     ;;
   boot-off)
-    # El apagado automático al arrancar por estar en batería se eliminó:
-    # WiFi permanece encendida. Sólo un apagado explícito la apaga.
-    exit 0
+    # Apagado inicial en batería: soft-off ámbar salvo que la app/usuario ya
+    # haya pedido WiFi (wifi_keep/wifi_wanted). Con AC la app lo enciende y
+    # conecta las redes guardadas tras el primer frame.
+    [ -e /run/notbook/wifi_keep ] || [ -e "$WANTED" ] && exit 0
+    wifi_down
     ;;
   resume) resume ;;
-  *) echo "uso: $0 scan|connect [SSID]|disconnect|off|resume" >&2; exit 1 ;;
+  *) echo "uso: $0 scan|connect [SSID]|disconnect|off|boot-off|resume" >&2; exit 1 ;;
 esac

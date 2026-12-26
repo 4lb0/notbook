@@ -1581,3 +1581,20 @@ Se quitó la sincronización de biblioteca por `rsync` de la app y del rootfs. S
 
 - `make preview` compiló la app en `linux/386` y generó las 8 capturas; la barra lateral de biblioteca ya no muestra `Sync` ni `Ajustes`.
 - `make iso` construyó `out/notbook-x86-20261219.iso` (build `261219-0033`) sin warnings de compilación de la app.
+
+---
+
+# Iteración 0.11 — WiFi automática sólo con AC al arrancar (build `261226-1600`)
+
+Al arrancar, la WiFi se levanta y conecta automáticamente sólo si el equipo está enchufado (AC). En batería arranca apagada en soft-off ámbar hasta que el usuario la prende con `W` o el botón físico; una vez encendida sigue activa en batería y al desenchufar. `W` y el botón físico conservan su comportamiento de prender/apagar.
+
+## Cambios
+
+- **Arranque (`overlay/usr/local/bin/notbook-data-mount`, `overlay/usr/local/bin/notbook-wifi`):** se restauró `notbook-wifi boot-off` y `notbook-data-mount` vuelve a lanzar `notbook-wifi-off` en segundo plano (`nice 19`), dejando la radio en soft-off ámbar (`wifi_off`) salvo que ya existan `wifi_keep`/`wifi_wanted`.
+- **App (`src/main.c`):** `wifi_boot_pending` sólo se activa con `ac_state` en el arranque; en batería no se llama a `wifi_boot_connect` y se registra en el log. El inotify de `/run/notbook` refresca el estado de energía/WiFi ante cambios de `wifi_off`/`wifi-current`.
+- **Documentación:** README, ARQUITECTURA y AGENTS actualizados con la política de arranque AC/batería.
+
+## Validación
+
+- `sh -n` sobre los scripts modificados y `make iso` sin warnings de compilación de la app; genera `out/notbook-x86-20261226.iso` con build id `261226-1600` y `localwifi` incluido en la ISO.
+- Build desplegado en la HP Mini (sin reiniciar automáticamente) para la prueba física de arranque desenchufada; pendiente de confirmación en hardware.

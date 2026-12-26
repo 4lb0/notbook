@@ -607,6 +607,10 @@ static void input_wait(int timeout_ms) {
                     struct inotify_event *ie = (struct inotify_event *)(buf + off);
                     if (ie->len > 0 && strcmp(ie->name, "usb-imported") == 0)
                         g_import_changed = 1;
+                    else if (ie->len > 0 &&
+                             (strcmp(ie->name, "wifi_off") == 0 ||
+                              strcmp(ie->name, "wifi-current") == 0))
+                        g_net_changed = 1;
                     off += sizeof(struct inotify_event) + ie->len;
                 }
             }
@@ -4287,10 +4291,11 @@ static void wifi_physical_off(App *a) {
     a->need_redraw = 1;
 }
 
-/* Arranque (con AC o batería): conecta las redes guardadas y mantiene la
-   radio encendida. Si la red no está disponible, wpa_supplicant/udhcpc
-   quedan reintentando en segundo plano (LED parpadea) y no se abre el
-   selector por encima de la lectura; sólo se abre W si no hay redes. */
+/* Arranque con AC: conecta las redes guardadas y mantiene la radio
+   encendida. Si la red no está disponible, wpa_supplicant/udhcpc quedan
+   reintentando en segundo plano (LED parpadea) y no se abre el selector por
+   encima de la lectura; sólo se abre W si no hay redes. En batería no se
+   llama: la WiFi arranca apagada (soft-off ámbar) hasta W o botón físico. */
 static void wifi_boot_connect(App *a) {
     if (a->wifi_physical_off) return;
     a->wifi_searching = 1;
@@ -6860,7 +6865,12 @@ int main(int argc, char **argv) {
         app.wifi_physical_off = 1;
         wifi_physical_off(&app);
     }
-    int wifi_boot_pending = (!app.wifi_physical_off);
+    /* Arranque: sólo con AC se levanta la WiFi automáticamente; en batería
+       queda apagada en soft-off ámbar hasta que el usuario la prenda desde W
+       o el botón físico. */
+    if (!app.snapshot && !app.wifi_physical_off && !app.ac_state)
+        logmsg("wifi: arranque en batería; WiFi queda apagada hasta W/botón físico");
+    int wifi_boot_pending = (!app.wifi_physical_off && app.ac_state);
 
     app.next_power_ms = SDL_GetTicks() + BATTERY_POLL_MS;
     app.last_input_ms = SDL_GetTicks();
@@ -6985,12 +6995,12 @@ int main(int argc, char **argv) {
             }
             app.need_redraw = 0;
         }
-        /* Arranque: con AC se conecta la WiFi guardada después de mostrar el
+        /* Arranque con AC: se conecta la WiFi guardada después de mostrar el
            primer frame real de la biblioteca/lector (el splash ya se liberó
-           justo antes de init_sdl). */
+           justo antes de init_sdl). En batería no se levanta automáticamente. */
         if (wifi_boot_pending && display_ready) {
             wifi_boot_pending = 0;
-            if (!app.wifi_physical_off)
+            if (!app.wifi_physical_off && app.ac_state)
                 wifi_boot_connect(&app);
             app.last_input_ms = SDL_GetTicks();
             request_frame(&app);
