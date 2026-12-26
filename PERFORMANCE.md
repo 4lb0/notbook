@@ -1590,12 +1590,12 @@ Al arrancar, la WiFi se levanta y conecta automáticamente sólo si el equipo es
 
 ## Cambios
 
-- **Arranque (`overlay/usr/local/bin/notbook-data-mount`, `overlay/usr/local/bin/notbook-wifi`):** se restauró `notbook-wifi boot-off` y `notbook-data-mount` vuelve a lanzar `notbook-wifi-off` en segundo plano (`nice 19`), dejando la radio en soft-off ámbar (`wifi_off`) salvo que ya existan `wifi_keep`/`wifi_wanted`.
+- **Arranque (`overlay/usr/local/bin/notbook-data-mount`, `overlay/usr/local/bin/notbook-wifi`, `overlay/usr/local/bin/notbook-wifi-off`):** se restauró `notbook-wifi boot-off`, `notbook-data-mount` vuelve a lanzar `notbook-wifi-off` en segundo plano (`nice 19`) y el wrapper `notbook-wifi-off` vuelve a ejecutar `notbook-wifi boot-off` (en `bbd2740` había quedado como `exit 0`, por lo que la app lograba el arranque en batería pero la radio/LED quedaban encendidos sin asociación y la UI mostraba WiFi activo).
 - **App (`src/main.c`):** `wifi_boot_pending` sólo se activa con `ac_state` en el arranque; en batería no se llama a `wifi_boot_connect` y se registra en el log. El inotify de `/run/notbook` refresca el estado de energía/WiFi ante cambios de `wifi_off`/`wifi-current`.
 - **Documentación:** README, ARQUITECTURA y AGENTS actualizados con la política de arranque AC/batería.
 - **Deploy (`scripts/deploy.sh`):** al quitar `rsync` del rootfs, el transporte de actualización pasa a `ssh` + `cat` a un temporal con renombre atómico y verificación SHA-256 (sin exigir `rsync` remoto).
 
 ## Validación
 
-- `sh -n` sobre los scripts modificados y `make iso` sin warnings de compilación de la app; genera `out/notbook-x86-20261226.iso` con build id `261226-1600` y `localwifi` incluido en la ISO.
-- Build desplegado en la HP Mini (sin reiniciar automáticamente) para la prueba física de arranque desenchufada; pendiente de confirmación en hardware.
+- `sh -n` sobre los scripts modificados y `make iso` sin warnings de compilación de la app; genera `out/notbook-x86-20261226.iso` (primer build `261226-1600`, corregido `261226-1635` con `notbook-wifi-off` restaurando `boot-off`) con `localwifi` incluido en la ISO.
+- En la HP Mini con build `261226-1600` en batería se confirmó en `/var/log/notbook.log` el log `alimentación: batería`, `wifi: arranque en batería; WiFi queda apagada hasta W/botón físico` y que no había IP ni `wpa_supplicant` antes de `W`; al apretar `W` conectó por WiFi (`state=connected`, IP `192.168.1.121`). La prueba destapó que `notbook-wifi-off` seguía siendo el stub `exit 0`, dejando LED/interfaz encendidos; corregido en `eb39ff1` y build `261226-1635`, desplegado para la prueba física de arranque en batería con LED ámbar.
