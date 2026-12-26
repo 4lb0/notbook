@@ -1593,6 +1593,7 @@ Al arrancar, la WiFi se levanta y conecta automáticamente sólo si el equipo es
 - **Arranque (`overlay/usr/local/bin/notbook-data-mount`, `overlay/usr/local/bin/notbook-wifi`):** se restauró `notbook-wifi boot-off` y `notbook-data-mount` vuelve a lanzar `notbook-wifi-off` en segundo plano (`nice 19`), dejando la radio en soft-off ámbar (`wifi_off`) salvo que ya existan `wifi_keep`/`wifi_wanted`.
 - **App (`src/main.c`):** `wifi_boot_pending` sólo se activa con `ac_state` en el arranque; en batería no se llama a `wifi_boot_connect` y se registra en el log. El inotify de `/run/notbook` refresca el estado de energía/WiFi ante cambios de `wifi_off`/`wifi-current`.
 - **Documentación:** README, ARQUITECTURA y AGENTS actualizados con la política de arranque AC/batería.
+- **Deploy (`scripts/deploy.sh`):** al quitar `rsync` del rootfs, el transporte de actualización pasa a `ssh` + `cat` a un temporal con renombre atómico y verificación SHA-256 (sin exigir `rsync` remoto).
 
 ## Validación
 

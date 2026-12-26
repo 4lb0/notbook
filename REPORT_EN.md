@@ -1450,6 +1450,7 @@ On boot, Wi-Fi is brought up and connected automatically only when the unit is p
 - **Boot (`overlay/usr/local/bin/notbook-data-mount`, `overlay/usr/local/bin/notbook-wifi`):** restored `notbook-wifi boot-off`; `notbook-data-mount` again launches `notbook-wifi-off` in the background (`nice 19`), leaving the radio in amber soft-off (`wifi_off`) unless `wifi_keep`/`wifi_wanted` already exist.
 - **App (`src/main.c`):** `wifi_boot_pending` is now enabled only when `ac_state` is set at boot; on battery `wifi_boot_connect` is not called and the decision is logged. The `/run/notbook` inotify watch refreshes power/Wi-Fi state on `wifi_off`/`wifi-current` changes.
 - **Documentation:** README, ARQUITECTURA and AGENTS updated with the AC/battery boot policy.
+- **Deploy (`scripts/deploy.sh`):** after removing `rsync` from the rootfs, the update transport uses `ssh` + `cat` to a temporary file with atomic rename and SHA-256 verification (no remote `rsync` required).
 
 ## Validation
 

@@ -77,7 +77,6 @@ esac
 if [ "$DO_REBOOT" = 1 ] && [ "$REBOOT" = 0 ]; then DO_REBOOT=0; fi
 
 command -v ssh >/dev/null 2>&1 || die "falta ssh"
-command -v rsync >/dev/null 2>&1 || die "falta rsync"
 
 SSH=(ssh -o ConnectTimeout=8 -o ServerAliveInterval=15 "$SSH_USER@$IP")
 
@@ -146,7 +145,10 @@ upload_if_changed() {
     return
   fi
   echo "    subiendo $name ($(du -h "$src" | cut -f1))"
-  rsync -a --partial --progress "$src" "$SSH_USER@$IP:$STAGE/$name"
+  # El rootfs del netbook ya no incluye rsync ni sftp-server; el transporte
+  # es el propio ssh (cat) hacia un temporal y renombre atómico al terminar.
+  "${SSH[@]}" "cat > '$STAGE/$name.upload'" < "$src"
+  "${SSH[@]}" "mv -f '$STAGE/$name.upload' '$STAGE/$name'"
   rsha="$("${SSH[@]}" "sha256sum '$STAGE/$name' | cut -d' ' -f1")"
   [ "$rsha" = "$sha" ] || die "checksum remoto de $name no coincide"
   echo "    $name: OK ($sha)"
