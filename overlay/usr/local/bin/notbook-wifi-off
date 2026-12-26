@@ -1,6 +1,5 @@
 #!/bin/sh
-# Legado: antes apagaba la WiFi al arrancar con batería. La política actual
-# mantiene la WiFi encendida siempre; el apagado sólo es explícito desde la
-# app (W → Apagar WiFi) o el interruptor físico. No hacer nada.
+# Apagado inicial de WiFi: deja la radio en soft-off ámbar, salvo que la
+# app/usuario ya haya pedido WiFi (wifi_keep/wifi_wanted).
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-exit 0
+exec /usr/local/bin/notbook-wifi boot-off
